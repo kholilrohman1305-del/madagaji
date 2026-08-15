@@ -2171,7 +2171,7 @@ async function getPayslipData(startDate, endDate, guruId) {
       { nama: 'Honor Izin', qty: teacherData.totalIzin || 0, rate: teacherData.rateIzin ?? rateIzin, total: (teacherData.totalIzin || 0) * (teacherData.rateIzin ?? rateIzin) },
       { nama: 'Honor Tidak Hadir', qty: teacherData.totalTidakHadir || 0, rate: teacherData.rateTidakHadir ?? rateTidakHadir, total: (teacherData.totalTidakHadir || 0) * (teacherData.rateTidakHadir ?? rateTidakHadir) },
       { nama: 'Transport Harian', qty: teacherData.totalTransportHari, rate: rateTransport, total: teacherData.totalTransportHari * rateTransport },
-      { nama: 'Transport Acara', qty: teacherData.totalTransportAcara, rate: rateTransport, total: teacherData.totalTransportAcara * rateTransport },
+      { nama: 'Transport Acara', qty: teacherData.jumlahKegiatan || 0, rate: rateTransport, total: teacherData.bisyarohTransportKegiatan || 0 },
       { nama: 'Wiyathabakti', qty: 1, rate: teacherData.wiyathabakti, total: teacherData.wiyathabakti },
       ...extraCompensationItems,
       { nama: 'Tugas Tambahan', qty: 1, rate: teacherData.honorTugas, total: teacherData.honorTugas }
@@ -2207,7 +2207,7 @@ async function getAllPayslipsData(startDate, endDate, options = {}) {
       { nama: 'Honor Izin', qty: t.totalIzin || 0, rate: t.rateIzin ?? rateIzin, total: (t.totalIzin || 0) * (t.rateIzin ?? rateIzin) },
       { nama: 'Honor Tidak Hadir', qty: t.totalTidakHadir || 0, rate: t.rateTidakHadir ?? rateTidakHadir, total: (t.totalTidakHadir || 0) * (t.rateTidakHadir ?? rateTidakHadir) },
       { nama: 'Transport Harian', qty: t.totalTransportHari, rate: t.transportRate ?? 0, total: t.totalTransportHari * (t.transportRate ?? 0) },
-      { nama: 'Transport Acara', qty: t.totalTransportAcara, rate: t.transportRate ?? 0, total: t.totalTransportAcara * (t.transportRate ?? 0) },
+      { nama: 'Transport Acara', qty: t.jumlahKegiatan || 0, rate: t.transportRate ?? 0, total: t.bisyarohTransportKegiatan || 0 },
       { nama: 'Wiyathabakti', qty: 1, rate: t.wiyathabakti, total: t.wiyathabakti },
       ...(t.extraCompensationItems || []).map((item) => ({
         nama: item.label,
