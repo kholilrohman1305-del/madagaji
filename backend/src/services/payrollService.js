@@ -2166,12 +2166,15 @@ async function getPayslipData(startDate, endDate, guruId) {
     tugasTambahan1: teacherData.tugasTambahan1 || '',
     tugasTambahan2: teacherData.tugasTambahan2 || '',
     tugasTambahan3: teacherData.tugasTambahan3 || '',
+    transportRate: rateTransport,
+    jumlahKegiatan: teacherData.jumlahKegiatan || 0,
+    bisyarohTransportKegiatan: teacherData.bisyarohTransportKegiatan || 0,
     pendapatan: [
       { nama: 'Honor Hadir', qty: teacherData.totalHadir, rate: rateHadir, total: teacherData.totalHadir * rateHadir },
       { nama: 'Honor Izin', qty: teacherData.totalIzin || 0, rate: teacherData.rateIzin ?? rateIzin, total: (teacherData.totalIzin || 0) * (teacherData.rateIzin ?? rateIzin) },
       { nama: 'Honor Tidak Hadir', qty: teacherData.totalTidakHadir || 0, rate: teacherData.rateTidakHadir ?? rateTidakHadir, total: (teacherData.totalTidakHadir || 0) * (teacherData.rateTidakHadir ?? rateTidakHadir) },
       { nama: 'Transport Harian', qty: teacherData.totalTransportHari, rate: rateTransport, total: teacherData.totalTransportHari * rateTransport },
-      { nama: 'Transport Acara', qty: teacherData.jumlahKegiatan || 0, rate: rateTransport, total: teacherData.bisyarohTransportKegiatan || 0 },
+      { nama: 'Transport Kegiatan', qty: teacherData.jumlahKegiatan || 0, rate: rateTransport, total: teacherData.bisyarohTransportKegiatan || 0 },
       { nama: 'Wiyathabakti', qty: 1, rate: teacherData.wiyathabakti, total: teacherData.wiyathabakti },
       ...extraCompensationItems,
       { nama: 'Tugas Tambahan', qty: 1, rate: teacherData.honorTugas, total: teacherData.honorTugas }
@@ -2202,12 +2205,14 @@ async function getAllPayslipsData(startDate, endDate, options = {}) {
     tugasTambahan1: t.tugasTambahan1 || '',
     tugasTambahan2: t.tugasTambahan2 || '',
     tugasTambahan3: t.tugasTambahan3 || '',
+    jumlahKegiatan: t.jumlahKegiatan || 0,
+    bisyarohTransportKegiatan: t.bisyarohTransportKegiatan || 0,
     pendapatan: [
       { nama: 'Honor Hadir', qty: t.totalHadir, rate: t.rateHadir ?? rateHadir, total: t.totalHadir * (t.rateHadir ?? rateHadir) },
       { nama: 'Honor Izin', qty: t.totalIzin || 0, rate: t.rateIzin ?? rateIzin, total: (t.totalIzin || 0) * (t.rateIzin ?? rateIzin) },
       { nama: 'Honor Tidak Hadir', qty: t.totalTidakHadir || 0, rate: t.rateTidakHadir ?? rateTidakHadir, total: (t.totalTidakHadir || 0) * (t.rateTidakHadir ?? rateTidakHadir) },
       { nama: 'Transport Harian', qty: t.totalTransportHari, rate: t.transportRate ?? 0, total: t.totalTransportHari * (t.transportRate ?? 0) },
-      { nama: 'Transport Acara', qty: t.jumlahKegiatan || 0, rate: t.transportRate ?? 0, total: t.bisyarohTransportKegiatan || 0 },
+      { nama: 'Transport Kegiatan', qty: t.jumlahKegiatan || 0, rate: t.transportRate ?? 0, total: t.bisyarohTransportKegiatan || 0 },
       { nama: 'Wiyathabakti', qty: 1, rate: t.wiyathabakti, total: t.wiyathabakti },
       ...(t.extraCompensationItems || []).map((item) => ({
         nama: item.label,
