@@ -1719,22 +1719,28 @@ async function getTeacherAttendanceSummary(startDate, endDate) {
     const { guruId, nama, tmt, totalHadir, totalIzin, totalTidakHadir, transportDays, classification } = data;
 
     let totalTransportHari = 0;
+    let defaultTransportHari = 0;
     let totalTransportAcara = 0;
+    let hasManualTransport = false;
 
     monthsInRange.forEach(periode => {
       const key = `${guruId}|${periode}`;
       const manual = manualTransportMap.get(key);
 
+      const [year, month] = periode.split('-').map(Number);
+      const daysInThisMonth = transportDays.filter(d => {
+        const dt = new Date(d);
+        return dt.getFullYear() === year && (dt.getMonth() + 1) === month;
+      });
+      const uniqueDays = new Set(daysInThisMonth.map(d => new Date(d).toDateString()));
+      const autoDays = uniqueDays.size;
+      defaultTransportHari += autoDays;
+
       if (manual && manual.transportHari !== null && manual.transportHari !== '') {
         totalTransportHari += parseInt(manual.transportHari) || 0;
+        hasManualTransport = true;
       } else {
-        const [year, month] = periode.split('-').map(Number);
-        const daysInThisMonth = transportDays.filter(d => {
-          const dt = new Date(d);
-          return dt.getFullYear() === year && (dt.getMonth() + 1) === month;
-        });
-        const uniqueDays = new Set(daysInThisMonth.map(d => new Date(d).toDateString()));
-        totalTransportHari += uniqueDays.size;
+        totalTransportHari += autoDays;
       }
       if (manual) totalTransportAcara += manual.transportAcara;
     });
@@ -1799,6 +1805,8 @@ async function getTeacherAttendanceSummary(startDate, endDate) {
       totalIzin: payableTotalIzin,
       totalTidakHadir: payableTotalTidakHadir,
       totalTransportHari: payableTransportHari,
+      defaultTransportHari: isPns ? 0 : defaultTransportHari,
+      isManualTransport: isPns ? false : hasManualTransport,
       totalTransportAcara: payableTransportAcara,
       jumlahKegiatan,
       wiyathabakti,

@@ -96,7 +96,7 @@ export default function RekapBisyaroh() {
         const map = {};
         (res.data || []).forEach(r => {
           if (r.isManual) {
-            map[r.guruId] = { jumlahHari: Number(r.jumlahHari || 0), jumlahAcara: Number(r.jumlahAcara || 0) };
+            map[String(r.guruId)] = { jumlahHari: Number(r.jumlahHari || 0), jumlahAcara: Number(r.jumlahAcara || 0) };
           }
         });
         setManualMap(map);
@@ -129,15 +129,16 @@ export default function RekapBisyaroh() {
   };
 
   const saveTransport = async (guruId, totalValue) => {
+    const key = String(guruId);
     const months = getMonthsInRange(startDate, endDate);
-    const jumlahAcara = manualMap[guruId]?.jumlahAcara ?? 0;
+    const jumlahAcara = manualMap[key]?.jumlahAcara ?? 0;
     const total = Math.max(0, Number(totalValue || 0));
-    setSavingTransport(prev => ({ ...prev, [guruId]: true }));
+    setSavingTransport(prev => ({ ...prev, [key]: true }));
     try {
       const payload = [];
       if (months.length === 1) {
         payload.push({
-          guruId,
+          guruId: key,
           periode: months[0],
           jumlahHari: total,
           jumlahAcara: Number(jumlahAcara || 0)
@@ -149,7 +150,7 @@ export default function RekapBisyaroh() {
           const extra = remainder > 0 ? 1 : 0;
           if (remainder > 0) remainder -= 1;
           payload.push({
-            guruId,
+            guruId: key,
             periode,
             jumlahHari: base + extra,
             jumlahAcara: Number(jumlahAcara || 0)
@@ -157,9 +158,13 @@ export default function RekapBisyaroh() {
         });
       }
       await api.post('/payroll/manual-transport', payload);
-      load();
+      setManualMap(prev => ({
+        ...prev,
+        [key]: { jumlahHari: total, jumlahAcara: Number(jumlahAcara || 0) }
+      }));
+      await load();
     } finally {
-      setSavingTransport(prev => ({ ...prev, [guruId]: false }));
+      setSavingTransport(prev => ({ ...prev, [key]: false }));
     }
   };
 
@@ -175,19 +180,20 @@ export default function RekapBisyaroh() {
   };
 
   const resetTransport = async (guruId) => {
+    const key = String(guruId);
     const months = getMonthsInRange(startDate, endDate);
     if (!window.confirm('Kembalikan transport kehadiran ke jumlah otomatis dari sistem?')) return;
-    setSavingTransport(prev => ({ ...prev, [guruId]: true }));
+    setSavingTransport(prev => ({ ...prev, [key]: true }));
     try {
-      await api.delete('/payroll/manual-transport', { data: { guruId, periods: months } });
+      await api.delete('/payroll/manual-transport', { data: { guruId: key, periods: months } });
       setManualMap(prev => {
         const next = { ...prev };
-        delete next[guruId];
+        delete next[key];
         return next;
       });
       await load();
     } finally {
-      setSavingTransport(prev => ({ ...prev, [guruId]: false }));
+      setSavingTransport(prev => ({ ...prev, [key]: false }));
     }
   };
 
@@ -513,23 +519,24 @@ export default function RekapBisyaroh() {
                       <input
                         type="number"
                         style={{ width: 80 }}
-                        value={manualMap[it.guruId]?.jumlahHari ?? it.totalTransportHari ?? 0}
+                        value={manualMap[String(it.guruId)]?.jumlahHari ?? it.totalTransportHari ?? 0}
                         onChange={e => {
                           const v = e.target.value;
+                          const key = String(it.guruId);
                           setManualMap(prev => ({
                             ...prev,
-                            [it.guruId]: { jumlahHari: v, jumlahAcara: prev[it.guruId]?.jumlahAcara ?? 0 }
+                            [key]: { jumlahHari: v, jumlahAcara: prev[key]?.jumlahAcara ?? 0 }
                           }));
                         }}
-                        onBlur={() => saveTransport(it.guruId, manualMap[it.guruId]?.jumlahHari ?? it.totalTransportHari ?? 0)}
-                        disabled={savingTransport[it.guruId]}
+                        onBlur={() => saveTransport(it.guruId, manualMap[String(it.guruId)]?.jumlahHari ?? it.totalTransportHari ?? 0)}
+                        disabled={savingTransport[String(it.guruId)]}
                       />
-                      {manualMap[it.guruId] && (
+                      {(manualMap[String(it.guruId)] !== undefined || it.isManualTransport) && (
                         <button
                           className="outline sm"
                           type="button"
                           onClick={() => resetTransport(it.guruId)}
-                          disabled={savingTransport[it.guruId]}
+                          disabled={savingTransport[String(it.guruId)]}
                           title="Kembalikan ke transport otomatis sistem"
                           aria-label={`Kembalikan transport ${it.nama} ke data sistem`}
                           style={{ padding: '5px 7px' }}
