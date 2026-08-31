@@ -106,6 +106,13 @@ router.post('/manual-transport', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+router.delete('/manual-transport', async (req, res, next) => {
+  try {
+    const { guruId, periods } = req.body || {};
+    res.json(await payroll.resetManualTransport(guruId, periods));
+  } catch (e) { next(e); }
+});
+
 router.get('/manual-activities', async (req, res, next) => {
   try {
     const { startDate, endDate } = req.query;

@@ -3,7 +3,7 @@ import api from '../api';
 import {
   Receipt, Calendar, Plus, Printer, Users, X, Save,
   Calculator, Lock, Unlock, RefreshCw, CheckCircle2, Clock3, Search,
-  XCircle, ListChecks
+  XCircle, ListChecks, RotateCcw
 } from 'lucide-react';
 
 const formatRupiah = (value) => {
@@ -95,7 +95,9 @@ export default function RekapBisyaroh() {
       .then(res => {
         const map = {};
         (res.data || []).forEach(r => {
-          map[r.guruId] = { jumlahHari: Number(r.jumlahHari || 0), jumlahAcara: Number(r.jumlahAcara || 0) };
+          if (r.isManual) {
+            map[r.guruId] = { jumlahHari: Number(r.jumlahHari || 0), jumlahAcara: Number(r.jumlahAcara || 0) };
+          }
         });
         setManualMap(map);
       });
@@ -169,6 +171,23 @@ export default function RekapBisyaroh() {
       load();
     } finally {
       setSavingActivity(prev => ({ ...prev, [guruId]: false }));
+    }
+  };
+
+  const resetTransport = async (guruId) => {
+    const months = getMonthsInRange(startDate, endDate);
+    if (!window.confirm('Kembalikan transport kehadiran ke jumlah otomatis dari sistem?')) return;
+    setSavingTransport(prev => ({ ...prev, [guruId]: true }));
+    try {
+      await api.delete('/payroll/manual-transport', { data: { guruId, periods: months } });
+      setManualMap(prev => {
+        const next = { ...prev };
+        delete next[guruId];
+        return next;
+      });
+      await load();
+    } finally {
+      setSavingTransport(prev => ({ ...prev, [guruId]: false }));
     }
   };
 
@@ -490,20 +509,35 @@ export default function RekapBisyaroh() {
                   <td>{it.totalHadir ?? 0}</td>
                   <td>{formatRupiah(it.bisyarohMengajar)}</td>
                   <td>
-                    <input
-                      type="number"
-                      style={{ width: 80 }}
-                      value={manualMap[it.guruId]?.jumlahHari ?? it.totalTransportHari ?? 0}
-                      onChange={e => {
-                        const v = e.target.value;
-                        setManualMap(prev => ({
-                          ...prev,
-                          [it.guruId]: { jumlahHari: v, jumlahAcara: prev[it.guruId]?.jumlahAcara ?? 0 }
-                        }));
-                      }}
-                      onBlur={() => saveTransport(it.guruId, manualMap[it.guruId]?.jumlahHari ?? it.totalTransportHari ?? 0)}
-                      disabled={savingTransport[it.guruId]}
-                    />
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                      <input
+                        type="number"
+                        style={{ width: 80 }}
+                        value={manualMap[it.guruId]?.jumlahHari ?? it.totalTransportHari ?? 0}
+                        onChange={e => {
+                          const v = e.target.value;
+                          setManualMap(prev => ({
+                            ...prev,
+                            [it.guruId]: { jumlahHari: v, jumlahAcara: prev[it.guruId]?.jumlahAcara ?? 0 }
+                          }));
+                        }}
+                        onBlur={() => saveTransport(it.guruId, manualMap[it.guruId]?.jumlahHari ?? it.totalTransportHari ?? 0)}
+                        disabled={savingTransport[it.guruId]}
+                      />
+                      {manualMap[it.guruId] && (
+                        <button
+                          className="outline sm"
+                          type="button"
+                          onClick={() => resetTransport(it.guruId)}
+                          disabled={savingTransport[it.guruId]}
+                          title="Kembalikan ke transport otomatis sistem"
+                          aria-label={`Kembalikan transport ${it.nama} ke data sistem`}
+                          style={{ padding: '5px 7px' }}
+                        >
+                          <RotateCcw size={15} />
+                        </button>
+                      )}
+                    </div>
                   </td>
                   <td>{formatRupiah(it.bisyarohTransport)}</td>
                   <td>

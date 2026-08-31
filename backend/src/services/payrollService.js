@@ -2005,7 +2005,9 @@ async function getManualTransportData(periode) {
       guruId: t.guru_id,
       nama: t.nama,
       jumlahHari: finalJumlahHari,
-      jumlahAcara: override ? override.transportAcara : 0
+      jumlahAcara: override ? override.transportAcara : 0,
+      defaultJumlahHari: defaultDays,
+      isManual: Boolean(override)
     };
   });
 
@@ -2085,6 +2087,27 @@ async function saveBulkManualTransport(transportData) {
   );
 
   return { success: true, message: 'Transport manual berhasil disimpan.' };
+}
+
+async function resetManualTransport(guruIdValue, periodsValue) {
+  const guruId = String(guruIdValue || '').trim();
+  const periods = [...new Set((Array.isArray(periodsValue) ? periodsValue : [periodsValue])
+    .map((period) => String(period || '').trim())
+    .filter((period) => /^\d{4}-\d{2}$/.test(period)))];
+  if (!guruId || !periods.length) {
+    const error = new Error('guruId dan minimal satu periode valid wajib diisi.');
+    error.status = 400;
+    throw error;
+  }
+  const [result] = await pool.query(
+    'DELETE FROM transport_manual WHERE guru_id = ? AND periode IN (?)',
+    [guruId, periods]
+  );
+  return {
+    success: true,
+    deleted: Number(result.affectedRows || 0),
+    message: 'Transport kehadiran dikembalikan ke perhitungan otomatis sistem.'
+  };
 }
 
 async function getManualActivityData(startDate, endDate) {
@@ -2509,6 +2532,7 @@ module.exports = {
   getTotalBisyarohBreakdown,
   getManualTransportData,
   saveBulkManualTransport,
+  resetManualTransport,
   getManualActivityData,
   saveManualActivity,
   getPayslipData,
