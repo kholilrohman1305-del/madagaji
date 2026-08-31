@@ -17,8 +17,10 @@ const formatRupiah = (value) => {
 
 export default function RekapBisyaroh() {
   const today = new Date();
-  const defaultStart = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().slice(0, 10);
-  const defaultEnd = today.toISOString().slice(0, 10);
+  const year = today.getFullYear();
+  const month = today.getMonth();
+  const defaultStart = `${year}-${String(month + 1).padStart(2, '0')}-01`;
+  const defaultEnd = `${year}-${String(month + 1).padStart(2, '0')}-${String(new Date(year, month + 1, 0).getDate()).padStart(2, '0')}`;
   const [startDate, setStartDate] = useState(defaultStart);
   const [endDate, setEndDate] = useState(defaultEnd);
   const [items, setItems] = useState([]);
