@@ -163,6 +163,84 @@ async function resolveCanonicalTeacherName(teacherType, sourceKind, sourceTeache
   }
 }
 
+// MyMada menyimpan penugasan pengajar ekstra pada tabel relasi agar satu
+// kegiatan dapat memiliki beberapa pendamping dan/atau guru ekstra. Kolom
+// pembina_* pada extracurriculars hanya kompatibilitas data lama dan hanya
+// memuat pengajar pertama.
+async function getMasterAssignments() {
+  try {
+    const [rows] = await masterPool.query(`
+      SELECT e.id AS extracurricular_id, e.name AS extracurricular_name,
+             e.implementation_day, e.start_time, e.end_time,
+             a.teacher_type, a.source_teacher_kind, a.source_teacher_id,
+             COALESCE(t.name, et.name) AS teacher_name
+      FROM extracurriculars e
+      JOIN extracurricular_teacher_assignments a
+        ON a.extracurricular_id = e.id
+      LEFT JOIN teachers t
+        ON a.source_teacher_kind = 'teacher' AND t.id = a.source_teacher_id
+       AND t.is_active = 1
+      LEFT JOIN extra_teachers et
+        ON a.source_teacher_kind = 'extra_teacher' AND et.id = a.source_teacher_id
+       AND et.is_active = 1
+      WHERE e.is_active = 1
+        AND COALESCE(t.id, et.id) IS NOT NULL
+      ORDER BY e.implementation_day, e.start_time, e.name, a.teacher_type, teacher_name
+    `);
+    return rows.map((row) => ({
+      ...row,
+      teacher_type: normalizeType(row.teacher_type),
+      source_teacher_kind: row.source_teacher_kind === 'teacher' ? 'teacher' : 'extra_teacher',
+      source_teacher_id: Number(row.source_teacher_id),
+      teacher_name: String(row.teacher_name || '').trim()
+    }));
+  } catch (error) {
+    // Fallback saat Madaflow masih tersambung ke database MyMada versi lama.
+    const [rows] = await masterPool.query(`
+      SELECT e.id AS extracurricular_id, e.name AS extracurricular_name,
+             e.implementation_day, e.start_time, e.end_time,
+             e.pembina_teacher_id, t.name AS pendamping_name,
+             e.pembina_extra_teacher_id,
+             COALESCE(e.pembina_extra_source_type, 'extra_teacher') AS pembina_extra_source_type,
+             COALESCE(gt.name, et.name) AS extra_teacher_name
+      FROM extracurriculars e
+      LEFT JOIN teachers t ON t.id = e.pembina_teacher_id AND t.is_active = 1
+      LEFT JOIN teachers gt
+        ON COALESCE(e.pembina_extra_source_type, 'extra_teacher') = 'teacher'
+       AND gt.id = e.pembina_extra_teacher_id AND gt.is_active = 1
+      LEFT JOIN extra_teachers et
+        ON COALESCE(e.pembina_extra_source_type, 'extra_teacher') = 'extra_teacher'
+       AND et.id = e.pembina_extra_teacher_id AND et.is_active = 1
+      WHERE e.is_active = 1
+      ORDER BY e.implementation_day, e.start_time, e.name
+    `);
+    return rows.flatMap((row) => [
+      row.pembina_teacher_id && row.pendamping_name ? {
+        extracurricular_id: row.extracurricular_id,
+        extracurricular_name: row.extracurricular_name,
+        implementation_day: row.implementation_day,
+        start_time: row.start_time,
+        end_time: row.end_time,
+        teacher_type: TYPE_PENDAMPING,
+        source_teacher_kind: 'teacher',
+        source_teacher_id: Number(row.pembina_teacher_id),
+        teacher_name: row.pendamping_name
+      } : null,
+      row.pembina_extra_teacher_id && row.extra_teacher_name ? {
+        extracurricular_id: row.extracurricular_id,
+        extracurricular_name: row.extracurricular_name,
+        implementation_day: row.implementation_day,
+        start_time: row.start_time,
+        end_time: row.end_time,
+        teacher_type: TYPE_GURU_EKSTRA,
+        source_teacher_kind: row.pembina_extra_source_type === 'teacher' ? 'teacher' : 'extra_teacher',
+        source_teacher_id: Number(row.pembina_extra_teacher_id),
+        teacher_name: row.extra_teacher_name
+      } : null
+    ].filter(Boolean));
+  }
+}
+
 async function recalculateMonth(conn, event) {
   if (!event?.event_date || !event?.extracurricular_id || !event?.teacher_type) return;
   const start = monthStart(event.event_date);
@@ -364,23 +442,7 @@ async function getMatrix(period) {
   const normalizedPeriod = /^\d{4}-\d{2}$/.test(String(period || ''))
     ? String(period)
     : new Date().toISOString().slice(0, 7);
-  const [masterRows] = await masterPool.query(`
-    SELECT e.id, e.name, e.implementation_day, e.start_time, e.end_time,
-           e.pembina_teacher_id, t.name AS pendamping_name,
-           e.pembina_extra_teacher_id,
-           COALESCE(e.pembina_extra_source_type, 'extra_teacher') AS pembina_extra_source_type,
-           COALESCE(gt.name, et.name) AS extra_teacher_name
-    FROM extracurriculars e
-    LEFT JOIN teachers t ON t.id = e.pembina_teacher_id
-    LEFT JOIN teachers gt
-      ON COALESCE(e.pembina_extra_source_type, 'extra_teacher') = 'teacher'
-     AND gt.id = e.pembina_extra_teacher_id
-    LEFT JOIN extra_teachers et
-      ON COALESCE(e.pembina_extra_source_type, 'extra_teacher') = 'extra_teacher'
-     AND et.id = e.pembina_extra_teacher_id
-    WHERE e.is_active = 1
-    ORDER BY e.implementation_day, e.start_time, e.name
-  `);
+  const masterAssignments = await getMasterAssignments();
   const [realizations] = await pool.query(`
     SELECT extracurricular_id, COUNT(DISTINCT source_journal_id) AS meetings,
            GROUP_CONCAT(DISTINCT DATE_FORMAT(event_date, '%d') ORDER BY event_date SEPARATOR ', ') AS dates
@@ -391,15 +453,21 @@ async function getMatrix(period) {
   const realizationMap = new Map(realizations.map((row) => [String(row.extracurricular_id), row]));
   return {
     period: normalizedPeriod,
-    data: masterRows.map((row) => {
-      const realized = realizationMap.get(String(row.id)) || {};
-      const teachers = [
-        row.pembina_teacher_id ? { type: TYPE_PENDAMPING, label: 'Pendamping Ekstra', name: row.pendamping_name } : null,
-        row.pembina_extra_teacher_id ? { type: TYPE_GURU_EKSTRA, label: 'Guru Ekstra', name: row.extra_teacher_name } : null
-      ].filter(Boolean);
+    data: [...masterAssignments.reduce((extras, assignment) => {
+      const key = String(assignment.extracurricular_id);
+      if (!extras.has(key)) extras.set(key, { ...assignment, teachers: [] });
+      extras.get(key).teachers.push({
+        type: assignment.teacher_type,
+        label: assignment.teacher_type === TYPE_PENDAMPING ? 'Pendamping Ekstra' : 'Guru Ekstra',
+        name: assignment.teacher_name
+      });
+      return extras;
+    }, new Map()).values()].map((row) => {
+      const realized = realizationMap.get(String(row.extracurricular_id)) || {};
+      const teachers = row.teachers;
       return {
-        extracurricularId: String(row.id),
-        name: row.name,
+        extracurricularId: String(row.extracurricular_id),
+        name: row.extracurricular_name,
         teachers,
         teacherName: teachers.map((teacher) => `${teacher.name} (${teacher.label})`).join(' & ') || '-',
         day: row.implementation_day || '-',
@@ -417,6 +485,7 @@ module.exports = {
   TYPE_GURU_EKSTRA,
   ensureTables,
   getRates,
+  getMasterAssignments,
   syncJournal,
   getMatrix
 };

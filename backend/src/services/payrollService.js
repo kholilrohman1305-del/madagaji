@@ -536,49 +536,32 @@ async function ensureExtracurricularMonthRows(periode) {
   let masterAssignments = [];
   let masterSyncAvailable = true;
   try {
-    [masterAssignments] = await masterPool.query(`
-      SELECT e.id AS extracurricular_id, e.name AS extracurricular_name,
-             e.pembina_teacher_id, t.name AS pendamping_name,
-             e.pembina_extra_teacher_id,
-             COALESCE(e.pembina_extra_source_type, 'extra_teacher') AS pembina_extra_source_type,
-             COALESCE(gt.name, et.name) AS extra_teacher_name
-      FROM extracurriculars e
-      LEFT JOIN teachers t ON t.id = e.pembina_teacher_id AND t.is_active = 1
-      LEFT JOIN teachers gt
-        ON COALESCE(e.pembina_extra_source_type, 'extra_teacher') = 'teacher'
-       AND gt.id = e.pembina_extra_teacher_id AND gt.is_active = 1
-      LEFT JOIN extra_teachers et
-        ON COALESCE(e.pembina_extra_source_type, 'extra_teacher') = 'extra_teacher'
-       AND et.id = e.pembina_extra_teacher_id AND et.is_active = 1
-      WHERE e.is_active = 1
-      ORDER BY e.name
-    `);
+    masterAssignments = await extracurricularJournals.getMasterAssignments();
   } catch (_) {
     masterSyncAvailable = false;
   }
   const rates = await extracurricularJournals.getRates();
-  const assignments = masterAssignments.flatMap((row) => [
-    row.pembina_teacher_id && row.pendamping_name ? {
+  const assignments = masterAssignments.map((row) => {
+    const teacherType = row.teacher_type === extracurricularJournals.TYPE_PENDAMPING
+      ? extracurricularJournals.TYPE_PENDAMPING
+      : extracurricularJournals.TYPE_GURU_EKSTRA;
+    const sourceKind = row.source_teacher_kind === 'teacher' ? 'teacher' : 'extra_teacher';
+    const sourceTeacherId = teacherType === extracurricularJournals.TYPE_GURU_EKSTRA && sourceKind === 'teacher'
+      ? -Number(row.source_teacher_id)
+      : Number(row.source_teacher_id);
+    return {
       extraId: Number(row.extracurricular_id),
       extraName: row.extracurricular_name,
-      sourceTeacherId: Number(row.pembina_teacher_id),
-      teacherId: Number(row.pembina_teacher_id),
-      teacherName: row.pendamping_name,
-      teacherType: extracurricularJournals.TYPE_PENDAMPING
-    } : null,
-    row.pembina_extra_teacher_id && row.extra_teacher_name ? {
-      extraId: Number(row.extracurricular_id),
-      extraName: row.extracurricular_name,
-      sourceTeacherId: row.pembina_extra_source_type === 'teacher'
-        ? -Number(row.pembina_extra_teacher_id)
-        : Number(row.pembina_extra_teacher_id),
-      teacherId: row.pembina_extra_source_type === 'teacher'
-        ? -(2000000000 + Number(row.pembina_extra_teacher_id))
-        : -(1000000000 + Number(row.pembina_extra_teacher_id)),
-      teacherName: row.extra_teacher_name,
-      teacherType: extracurricularJournals.TYPE_GURU_EKSTRA
-    } : null
-  ].filter(Boolean));
+      sourceTeacherId,
+      teacherId: teacherType === extracurricularJournals.TYPE_PENDAMPING
+        ? Number(row.source_teacher_id)
+        : (sourceKind === 'teacher'
+          ? -(2000000000 + Number(row.source_teacher_id))
+          : -(1000000000 + Number(row.source_teacher_id))),
+      teacherName: row.teacher_name,
+      teacherType
+    };
+  }).filter((assignment) => assignment.extraId && assignment.sourceTeacherId && assignment.teacherName);
   const activeAssignmentSourceKeys = new Set(assignments.map(
     (assignment) => `${assignment.extraId}|${assignment.sourceTeacherId}|${assignment.teacherType}`
   ));
