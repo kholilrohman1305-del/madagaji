@@ -356,10 +356,12 @@ async function getDetailGuru() {
           const classSet = new Set();
           subjectsList.forEach(s => s.classes.forEach(cls => classSet.add(cls)));
           const classesList = Array.from(classSet).sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
+          const allClassCount = subjectsList.reduce((sum, s) => sum + s.classes.length, 0);
           return {
             teacherId: t.teacherId,
             teacherName: t.teacherName,
             classCount: classesList.length,
+            allClassCount,
             classes: classesList,
             subjects: subjectsList
           };
@@ -414,10 +416,12 @@ async function getDetailGuru() {
         const classSet = new Set();
         subjectsList.forEach(s => s.classes.forEach(cls => classSet.add(cls)));
         const classesList = Array.from(classSet).sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
+        const allClassCount = subjectsList.reduce((sum, s) => sum + s.classes.length, 0);
         return {
           teacherId: t.teacherId,
           teacherName: t.teacherName,
           classCount: classesList.length,
+          allClassCount,
           classes: classesList,
           subjects: subjectsList
         };
