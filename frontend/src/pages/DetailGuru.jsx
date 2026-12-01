@@ -25,20 +25,44 @@ function sortSlots(slots) {
   });
 }
 
-function countClasses(teacher) {
+function countSessions(teacher) {
   return teacher.subjects.reduce((sum, subject) => {
     return sum + (subject.slots?.length || subject.classes?.length || 0);
   }, 0);
 }
 
+function getUniqueClasses(teacher) {
+  if (Array.isArray(teacher.classes) && teacher.classes.length > 0) {
+    return teacher.classes;
+  }
+  const set = new Set();
+  (teacher.subjects || []).forEach(subject => {
+    (subject.slots || []).forEach(slot => {
+      if (slot?.kelas && slot.kelas !== '-') set.add(slot.kelas);
+    });
+    (subject.classes || []).forEach(cls => {
+      if (cls && cls !== '-') set.add(cls);
+    });
+  });
+  return Array.from(set).sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
+}
+
+function countUniqueClasses(teacher) {
+  if (typeof teacher.classCount === 'number' && teacher.classCount > 0) {
+    return teacher.classCount;
+  }
+  return getUniqueClasses(teacher).length;
+}
+
 function buildSummaryRows(teachers) {
   return [
-    ['No', 'Nama Guru', 'Jumlah Mapel', 'Jumlah Sesi Mengajar'],
+    ['No', 'Nama Guru', 'Jumlah Mapel', 'Jumlah Kelas', 'Jumlah Sesi Mengajar'],
     ...teachers.map((teacher, idx) => [
       idx + 1,
       teacher.teacherName,
       teacher.subjects.length,
-      countClasses(teacher),
+      countUniqueClasses(teacher),
+      countSessions(teacher),
     ]),
   ];
 }
@@ -113,7 +137,12 @@ export default function DetailGuru() {
 
   const fromJadwal = result?.fromJadwal;
   const totalMapel = allSubjects.length;
-  const totalSessions = filtered.reduce((sum, teacher) => sum + countClasses(teacher), 0);
+  const totalSessions = filtered.reduce((sum, teacher) => sum + countSessions(teacher), 0);
+  const totalUniqueClasses = useMemo(() => {
+    const set = new Set();
+    filtered.forEach(teacher => getUniqueClasses(teacher).forEach(cls => set.add(cls)));
+    return set.size;
+  }, [filtered]);
 
   const handleExportXlsx = async () => {
     try {
@@ -156,6 +185,7 @@ export default function DetailGuru() {
             {[
               { label: 'Guru Aktif', value: result?.data?.length || 0, bg: '#dbeafe', color: '#1e40af' },
               { label: 'Jenis Mapel', value: totalMapel, bg: '#dcfce7', color: '#166534' },
+              { label: 'Kelas Diampu', value: totalUniqueClasses, bg: '#ede9fe', color: '#4c1d95' },
               { label: 'Sesi Mengajar', value: totalSessions, bg: '#fef9c3', color: '#854d0e' },
             ].map(s => (
               <div key={s.label} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 16px', borderRadius: 8, background: s.bg, color: s.color, fontWeight: 700, fontSize: 13 }}>
@@ -200,6 +230,7 @@ export default function DetailGuru() {
                 <th>No</th>
                 <th>Nama Guru</th>
                 <th>Mapel</th>
+                <th style={{ textAlign: 'center' }}>Jumlah Kelas</th>
                 <th style={{ textAlign: 'center' }}>Sesi Mengajar</th>
                 <th style={{ textAlign: 'center' }}>Detail</th>
               </tr>
@@ -224,7 +255,8 @@ export default function DetailGuru() {
                       )}
                     </div>
                   </td>
-                  <td style={{ textAlign: 'center' }}>{countClasses(teacher)}</td>
+                  <td style={{ textAlign: 'center' }}>{countUniqueClasses(teacher)}</td>
+                  <td style={{ textAlign: 'center' }}>{countSessions(teacher)}</td>
                   <td style={{ textAlign: 'center' }}>
                     <button className="btn sm outline" onClick={() => setSelectedTeacher(teacher)}>
                       <Eye size={15} /> Detail
@@ -248,8 +280,11 @@ export default function DetailGuru() {
               <div style={{ padding: '6px 14px', borderRadius: 8, background: '#dbeafe', color: '#1e40af', fontSize: 13 }}>
                 <strong>{selectedTeacher.subjects.length}</strong> Mata Pelajaran
               </div>
+              <div style={{ padding: '6px 14px', borderRadius: 8, background: '#ede9fe', color: '#4c1d95', fontSize: 13 }}>
+                <strong>{countUniqueClasses(selectedTeacher)}</strong> Kelas Diampu
+              </div>
               <div style={{ padding: '6px 14px', borderRadius: 8, background: '#dcfce7', color: '#166534', fontSize: 13 }}>
-                <strong>{countClasses(selectedTeacher)}</strong> Sesi Mengajar
+                <strong>{countSessions(selectedTeacher)}</strong> Sesi Mengajar
               </div>
             </div>
             <table className="table">

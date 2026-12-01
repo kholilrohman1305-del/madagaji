@@ -350,12 +350,20 @@ async function getDetailGuru() {
       fromJadwal: true,
       data: Array.from(guruMap.values())
         .sort((a, b) => a.teacherName.localeCompare(b.teacherName))
-        .map(t => ({
-          teacherId: t.teacherId,
-          teacherName: t.teacherName,
-          subjects: Array.from(t.subjects.values())
-            .sort((a, b) => a.subjectName.localeCompare(b.subjectName))
-        }))
+        .map(t => {
+          const subjectsList = Array.from(t.subjects.values())
+            .sort((a, b) => a.subjectName.localeCompare(b.subjectName));
+          const classSet = new Set();
+          subjectsList.forEach(s => s.classes.forEach(cls => classSet.add(cls)));
+          const classesList = Array.from(classSet).sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
+          return {
+            teacherId: t.teacherId,
+            teacherName: t.teacherName,
+            classCount: classesList.length,
+            classes: classesList,
+            subjects: subjectsList
+          };
+        })
     };
   }
 
@@ -374,15 +382,47 @@ async function getDetailGuru() {
   for (const r of tsRows) {
     if (!fbTeacherMap.has(r.teacher_id)) continue;
     if (!fallbackTeacherMap.has(r.teacher_id)) {
-      fallbackTeacherMap.set(r.teacher_id, { teacherId: r.teacher_id, teacherName: fbTeacherMap.get(r.teacher_id), subjects: [] });
+      fallbackTeacherMap.set(r.teacher_id, {
+        teacherId: r.teacher_id,
+        teacherName: fbTeacherMap.get(r.teacher_id),
+        subjects: new Map()
+      });
     }
-    fallbackTeacherMap.get(r.teacher_id).subjects.push({
-      subjectId: r.subject_id, subjectName: fbSubjectMap.get(r.subject_id) || String(r.subject_id),
-      classes: r.class_id ? [fbClassMap.get(r.class_id) || String(r.class_id)] : [],
-      tingkat: r.tingkat || ''
-    });
+    const teacher = fallbackTeacherMap.get(r.teacher_id);
+    const mKey = String(r.subject_id);
+    if (!teacher.subjects.has(mKey)) {
+      teacher.subjects.set(mKey, {
+        subjectId: r.subject_id,
+        subjectName: fbSubjectMap.get(r.subject_id) || String(r.subject_id),
+        classes: [],
+        tingkat: r.tingkat || ''
+      });
+    }
+    const subject = teacher.subjects.get(mKey);
+    if (r.class_id) {
+      const clsName = fbClassMap.get(r.class_id) || String(r.class_id);
+      if (!subject.classes.includes(clsName)) subject.classes.push(clsName);
+    }
   }
-  return { fromJadwal: false, data: Array.from(fallbackTeacherMap.values()) };
+  return {
+    fromJadwal: false,
+    data: Array.from(fallbackTeacherMap.values())
+      .sort((a, b) => a.teacherName.localeCompare(b.teacherName))
+      .map(t => {
+        const subjectsList = Array.from(t.subjects.values())
+          .sort((a, b) => a.subjectName.localeCompare(b.subjectName));
+        const classSet = new Set();
+        subjectsList.forEach(s => s.classes.forEach(cls => classSet.add(cls)));
+        const classesList = Array.from(classSet).sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
+        return {
+          teacherId: t.teacherId,
+          teacherName: t.teacherName,
+          classCount: classesList.length,
+          classes: classesList,
+          subjects: subjectsList
+        };
+      })
+  };
 }
 
 module.exports = {
