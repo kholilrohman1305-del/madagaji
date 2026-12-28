@@ -364,5 +364,6 @@ module.exports = {
   addSchedule,
   updateSchedule,
   deleteSchedule,
-  deleteAllSchedule
+  deleteAllSchedule,
+  invalidateScheduleCache
 };

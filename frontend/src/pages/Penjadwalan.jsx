@@ -1,8 +1,9 @@
-﻿import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import api from "../api";
 import { toast } from "../utils/toast";
 import { showConfirm } from "../utils/confirm";
-import { CalendarClock, Save, Clock, Trash2 } from "lucide-react";
+import { CalendarClock, Save, Clock, Trash2, FileSpreadsheet } from "lucide-react";
+import ImportJadwalModal from "../components/ImportJadwalModal";
 
 const DAYS = ["Senin","Selasa","Rabu","Kamis","Jumat","Sabtu","Minggu"];
 
@@ -17,6 +18,7 @@ export default function Penjadwalan() {
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(null);
   const [deletingAll, setDeletingAll] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [conflictAlert, setConflictAlert] = useState({ open: false, items: [] });
 
   useEffect(() => {
@@ -265,6 +267,24 @@ export default function Penjadwalan() {
             <Save size={18} /> {saving ? "Menyimpan..." : "Simpan Semua"}
           </button>
           <button
+            type="button"
+            onClick={() => setImportOpen(true)}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              background: "#dcfce7",
+              color: "#15803d",
+              border: "1.5px solid #86efac",
+              borderRadius: 8,
+              padding: "8px 14px",
+              fontWeight: 600,
+              cursor: "pointer"
+            }}
+          >
+            <FileSpreadsheet size={18} /> Import Excel
+          </button>
+          <button
             onClick={deleteAllSchedule}
             disabled={deletingAll}
             style={{ display: "flex", alignItems: "center", gap: 6, background: "#fee2e2", color: "#dc2626", border: "1.5px solid #fca5a5", borderRadius: 8, padding: "8px 14px", fontWeight: 600, cursor: deletingAll ? "default" : "pointer", opacity: deletingAll ? 0.6 : 1 }}
@@ -395,6 +415,18 @@ export default function Penjadwalan() {
           </table>
         )}
       </div>
+
+      <ImportJadwalModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        onImported={() => {
+          setLoading(true);
+          api.get("/schedule", {
+            params: { hari: day, kelas: kelasFilter === "ALL" ? undefined : kelasFilter },
+            skipToast: true
+          }).then(res => setRows(res.data || [])).finally(() => setLoading(false));
+        }}
+      />
     </div>
   );
 }

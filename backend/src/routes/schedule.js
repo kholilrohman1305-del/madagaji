@@ -1,7 +1,52 @@
 const express = require('express');
+const multer = require('multer');
 const schedule = require('../services/scheduleService');
+const scheduleImport = require('../services/scheduleImportService');
 
 const router = express.Router();
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
+
+router.get('/import-template', async (req, res, next) => {
+  try {
+    const wb = await scheduleImport.generateScheduleImportTemplate();
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', 'attachment; filename="template_import_jadwal_madagaji.xlsx"');
+    await wb.xlsx.write(res);
+    res.end();
+  } catch (e) { next(e); }
+});
+
+router.post('/import-preview', upload.single('file'), async (req, res, next) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ success: false, message: 'File Excel tidak ditemukan.' });
+    }
+    const result = await scheduleImport.previewScheduleImport(req.file.buffer, {
+      sheetName: req.body?.sheetName || '',
+    });
+    res.json(result);
+  } catch (e) {
+    res.status(e.status || 400).json({ success: false, message: e.message || 'Gagal membaca file Excel.' });
+  }
+});
+
+router.post('/import-apply', async (req, res, next) => {
+  try {
+    const { rows, mode } = req.body || {};
+    const result = await scheduleImport.applyScheduleImport({
+      rows,
+      mode: mode === 'merge' ? 'merge' : 'replace',
+    });
+    schedule.invalidateScheduleCache();
+    res.json(result);
+  } catch (e) {
+    res.status(e.status || 400).json({
+      success: false,
+      message: e.message || 'Gagal menyimpan hasil import jadwal.',
+      rejected: e.rejected || undefined,
+    });
+  }
+});
 
 router.get('/', async (req, res, next) => {
   try {
