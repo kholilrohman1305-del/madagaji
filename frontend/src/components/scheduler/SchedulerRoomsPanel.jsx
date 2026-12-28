@@ -188,7 +188,7 @@ export default function SchedulerRoomsPanel({ subjects = [] }) {
           </div>
 
           <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-            <button type="button" onClick={() => setEditing(null)} style={{ padding: '6px 12px', borderRadius: 8, border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <button type="button" onClick={() => setEditing(null)} style={{ padding: '6px 12px', borderRadius: 8, border: '1px solid #cbd5e1', background: '#fff', color: '#1e293b', fontWeight: 600, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
               <X size={14} /> Batal
             </button>
             <button type="button" className="secondary" disabled={saving} onClick={handleSave} style={{ padding: '6px 12px' }}>
@@ -216,7 +216,7 @@ export default function SchedulerRoomsPanel({ subjects = [] }) {
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: 4 }}>
-                  <button type="button" onClick={() => openEdit(r)} title="Edit" style={{ background: '#f1f5f9', border: 'none', borderRadius: 6, padding: 5, cursor: 'pointer' }}>
+                  <button type="button" onClick={() => openEdit(r)} title="Edit" style={{ background: '#f1f5f9', color: '#1e293b', border: '1px solid #cbd5e1', borderRadius: 6, padding: 5, cursor: 'pointer' }}>
                     <Edit3 size={13} />
                   </button>
                   <button type="button" onClick={() => handleDelete(r)} title="Hapus" style={{ background: '#fee2e2', color: '#dc2626', border: 'none', borderRadius: 6, padding: 5, cursor: 'pointer' }}>

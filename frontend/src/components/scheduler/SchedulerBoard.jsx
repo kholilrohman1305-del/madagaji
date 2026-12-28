@@ -13,6 +13,9 @@ import {
   AlertTriangle,
   CheckCircle2,
   XCircle,
+  Maximize2,
+  Minimize2,
+  Sparkles,
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -59,6 +62,8 @@ export default function SchedulerBoard({
   onToggleLock,
   onRegenerate,
   regenerating,
+  onOptimize,
+  optimizing,
   onImportXmlRows,
 }) {
   const [viewMode, setViewMode] = useState('class'); // class | teacher | matrix | gaps
@@ -67,6 +72,7 @@ export default function SchedulerBoard({
   const [selectedTeacherId, setSelectedTeacherId] = useState(() => String(meta?.teachers?.[0]?.id || ''));
   const [matrixDay, setMatrixDay] = useState(() => days?.[0] || 'Senin');
   const [rooms, setRooms] = useState([]);
+  const [fullscreen, setFullscreen] = useState(false);
 
   // Undo / Redo history
   const [undoStack, setUndoStack] = useState([]);
@@ -491,53 +497,171 @@ export default function SchedulerBoard({
     );
   };
 
+  const lightBtnStyle = {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 5,
+    fontSize: 12,
+    padding: '6px 10px',
+    borderRadius: 7,
+    border: '1px solid #cbd5e1',
+    background: '#ffffff',
+    color: '#1e293b',
+    cursor: 'pointer',
+    fontWeight: 600,
+    lineHeight: 1.2,
+    boxShadow: 'none',
+  };
+
   return (
-    <div style={{ display: 'grid', gap: 14 }}>
+    <div
+      style={
+        fullscreen
+          ? {
+              position: 'fixed',
+              inset: 0,
+              zIndex: 1500,
+              background: '#ffffff',
+              overflowY: 'auto',
+              padding: '16px 20px',
+              display: 'grid',
+              alignContent: 'start',
+              gap: 14,
+            }
+          : { display: 'grid', gap: 14 }
+      }
+    >
       {/* Score & Toolbar */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 12, padding: '10px 14px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 12, color: '#1e293b' }}>
           <span style={{ padding: '4px 10px', borderRadius: 999, background: (qualityScore ?? 0) >= 85 ? '#dcfce7' : '#fef3c7', color: (qualityScore ?? 0) >= 85 ? '#166534' : '#92400e', fontWeight: 800 }}>
             Skor Kualitas: {qualityScore ?? '-'}/100
           </span>
           {metrics && (
             <>
-              <span style={{ color: '#475569' }}>Gap Guru: <strong>{metrics.totalGaps}</strong></span>
+              <span style={{ color: '#475569' }}>Gap Guru: <strong style={{ color: '#0f172a' }}>{metrics.totalGaps}</strong></span>
               <span style={{ color: '#475569' }}>Unassigned: <strong style={{ color: (failed?.length || 0) > 0 ? '#dc2626' : '#16a34a' }}>{(failed || []).reduce((s, f) => s + (Number(f.jumlahJam) || 1), 0)}</strong></span>
             </>
           )}
         </div>
 
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-          <button type="button" onClick={handleUndo} disabled={!undoStack.length} title="Undo (Ctrl+Z)" style={{ padding: '5px 8px', borderRadius: 7, border: '1px solid #cbd5e1', background: '#fff', cursor: undoStack.length ? 'pointer' : 'not-allowed', opacity: undoStack.length ? 1 : 0.45 }}>
-            <Undo2 size={15} />
+          <button
+            type="button"
+            onClick={handleUndo}
+            disabled={!undoStack.length}
+            title="Undo (Ctrl+Z)"
+            style={{ ...lightBtnStyle, cursor: undoStack.length ? 'pointer' : 'not-allowed', opacity: undoStack.length ? 1 : 0.45 }}
+          >
+            <Undo2 size={15} color="#1e293b" /> Undo
           </button>
-          <button type="button" onClick={handleRedo} disabled={!redoStack.length} title="Redo (Ctrl+Y)" style={{ padding: '5px 8px', borderRadius: 7, border: '1px solid #cbd5e1', background: '#fff', cursor: redoStack.length ? 'pointer' : 'not-allowed', opacity: redoStack.length ? 1 : 0.45 }}>
-            <Redo2 size={15} />
+          <button
+            type="button"
+            onClick={handleRedo}
+            disabled={!redoStack.length}
+            title="Redo (Ctrl+Y)"
+            style={{ ...lightBtnStyle, cursor: redoStack.length ? 'pointer' : 'not-allowed', opacity: redoStack.length ? 1 : 0.45 }}
+          >
+            <Redo2 size={15} color="#1e293b" /> Redo
           </button>
           <button
             type="button"
             onClick={() => setColorMode((m) => (m === 'subject' ? 'teacher' : 'subject'))}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, padding: '5px 10px', borderRadius: 7, border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer', fontWeight: 600 }}
+            style={lightBtnStyle}
           >
-            <Palette size={14} /> Warna: {colorMode === 'subject' ? 'Mapel' : 'Guru'}
+            <Palette size={14} color="#4f46e5" /> Warna: {colorMode === 'subject' ? 'Mapel' : 'Guru'}
           </button>
+          {(failed || []).length > 0 && onOptimize && (
+            <button
+              type="button"
+              onClick={onOptimize}
+              disabled={optimizing}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                fontSize: 12,
+                padding: '6px 12px',
+                borderRadius: 7,
+                border: '1px solid #d97706',
+                background: '#fef3c7',
+                color: '#92400e',
+                cursor: optimizing ? 'wait' : 'pointer',
+                fontWeight: 700,
+                boxShadow: 'none',
+              }}
+            >
+              <Sparkles size={14} color="#b45309" /> {optimizing ? 'Mengoptimalkan...' : `Optimalisasi (${failed.reduce((s, f) => s + (Number(f.jumlahJam) || 1), 0)} JP)`}
+            </button>
+          )}
           <button
             type="button"
             onClick={onRegenerate}
             disabled={regenerating}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, padding: '5px 10px', borderRadius: 7, border: '1px solid #2563eb', background: '#dbeafe', color: '#1d4ed8', cursor: 'pointer', fontWeight: 700 }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              fontSize: 12,
+              padding: '6px 10px',
+              borderRadius: 7,
+              border: '1px solid #2563eb',
+              background: '#dbeafe',
+              color: '#1d4ed8',
+              cursor: regenerating ? 'wait' : 'pointer',
+              fontWeight: 700,
+              boxShadow: 'none',
+            }}
           >
-            <RefreshCw size={14} /> {regenerating ? 'Generate...' : 'Generate Ulang (Jaga Gembok)'}
+            <RefreshCw size={14} color="#1d4ed8" /> {regenerating ? 'Generate...' : 'Generate Ulang'}
           </button>
-          <button type="button" onClick={() => exportPdf('current')} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, padding: '5px 10px', borderRadius: 7, border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer', fontWeight: 600 }}>
-            <Printer size={14} /> Cetak PDF
+          <button type="button" onClick={() => exportPdf('current')} style={lightBtnStyle}>
+            <Printer size={14} color="#1e293b" /> Cetak PDF
           </button>
-          <button type="button" onClick={handleExportXml} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, padding: '5px 10px', borderRadius: 7, border: '1px solid #0f766e', background: '#ccfbf1', color: '#115e59', cursor: 'pointer', fontWeight: 600 }}>
-            <Download size={14} /> Export aSc XML
+          <button
+            type="button"
+            onClick={handleExportXml}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              fontSize: 12,
+              padding: '6px 10px',
+              borderRadius: 7,
+              border: '1px solid #0f766e',
+              background: '#ccfbf1',
+              color: '#115e59',
+              cursor: 'pointer',
+              fontWeight: 600,
+              boxShadow: 'none',
+            }}
+          >
+            <Download size={14} color="#115e59" /> Export XML
           </button>
           <input ref={xmlFileRef} type="file" accept=".xml" onChange={handleImportXml} style={{ display: 'none' }} />
-          <button type="button" onClick={() => xmlFileRef.current?.click()} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, padding: '5px 10px', borderRadius: 7, border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer', fontWeight: 600 }}>
-            <Upload size={14} /> Import aSc XML
+          <button type="button" onClick={() => xmlFileRef.current?.click()} style={lightBtnStyle}>
+            <Upload size={14} color="#1e293b" /> Import XML
+          </button>
+          <button
+            type="button"
+            onClick={() => setFullscreen((v) => !v)}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              fontSize: 12,
+              padding: '6px 10px',
+              borderRadius: 7,
+              border: '1px solid #0f172a',
+              background: fullscreen ? '#0f172a' : '#f1f5f9',
+              color: fullscreen ? '#ffffff' : '#0f172a',
+              cursor: 'pointer',
+              fontWeight: 700,
+              boxShadow: 'none',
+            }}
+          >
+            {fullscreen ? <Minimize2 size={14} color="#fff" /> : <Maximize2 size={14} color="#0f172a" />}
+            {fullscreen ? 'Keluar Layar Penuh' : 'Layar Penuh'}
           </button>
         </div>
       </div>
@@ -593,8 +717,33 @@ export default function SchedulerBoard({
       {/* Unassigned Cards Tray */}
       {(failed || []).length > 0 && (
         <div style={{ border: '1px solid #fecaca', background: '#fef2f2', borderRadius: 12, padding: 12 }}>
-          <div style={{ fontWeight: 700, fontSize: 13, color: '#991b1b', marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <AlertTriangle size={16} /> Kartu Belum Terpasang ({failed.reduce((s, f) => s + (Number(f.jumlahJam) || 1), 0)} JP) — seret ke sel kosong hijau
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+            <div style={{ fontWeight: 700, fontSize: 13, color: '#991b1b', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <AlertTriangle size={16} /> Kartu Belum Terpasang ({failed.reduce((s, f) => s + (Number(f.jumlahJam) || 1), 0)} JP) — seret ke sel kosong hijau atau klik Optimalisasi
+            </div>
+            {onOptimize && (
+              <button
+                type="button"
+                onClick={onOptimize}
+                disabled={optimizing}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 12,
+                  padding: '5px 12px',
+                  borderRadius: 7,
+                  border: '1px solid #b45309',
+                  background: '#f59e0b',
+                  color: '#ffffff',
+                  cursor: optimizing ? 'wait' : 'pointer',
+                  fontWeight: 700,
+                  boxShadow: 'none',
+                }}
+              >
+                <Sparkles size={14} /> {optimizing ? 'Mengoptimalkan...' : 'Optimalisasi Otomatis Sekarang'}
+              </button>
+            )}
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             {failed.map((f, i) => {

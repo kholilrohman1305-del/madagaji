@@ -136,7 +136,7 @@ export default function SchedulerDraftsPanel({ currentRows, currentFailed, curre
                   type="button"
                   disabled={loadingId === d.id}
                   onClick={() => handleOpen(d)}
-                  style={{ flex: 1, fontSize: 11, padding: '4px 8px', borderRadius: 6, border: '1px solid #cbd5e1', background: '#f8fafc', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, fontWeight: 600 }}
+                  style={{ flex: 1, fontSize: 11, padding: '4px 8px', borderRadius: 6, border: '1px solid #cbd5e1', background: '#f8fafc', color: '#1e293b', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, fontWeight: 600 }}
                 >
                   <FolderOpen size={12} /> {loadingId === d.id ? '...' : 'Muat'}
                 </button>

@@ -176,6 +176,10 @@ export default function AutoSchedule() {
   const [qualityScore, setQualityScore] = useState(null);
   const [scheduleMetrics, setScheduleMetrics] = useState(null);
   const [attemptsCount, setAttemptsCount] = useState(4);
+  const [genProgress, setGenProgress] = useState(0);
+  const [genStage, setGenStage] = useState('');
+  const [genLogs, setGenLogs] = useState([]);
+  const [optimizing, setOptimizing] = useState(false);
   const [selectedClass, setSelectedClass] = useState('');
   const [selectedGuruPreview, setSelectedGuruPreview] = useState('');
   const [conflictAlert, setConflictAlert] = useState(null);
@@ -1031,23 +1035,131 @@ export default function AutoSchedule() {
   const doGenerate = async () => {
     setGenerating(true);
     setConflictAlert(null);
+    setGenProgress(3);
+    setGenStage('Menyiapkan permintaan generate jadwal...');
+    setGenLogs(['Menghubungi mesin penjadwalan...']);
     try {
-      const res = await api.post('/scheduler/generate', {
-        days,
-        hoursByDay,
-        slotsByTingkat,
-        attempts: attemptsCount,
+      const response = await fetch(`${api.defaults.baseURL}/scheduler/generate-stream`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          days,
+          hoursByDay,
+          slotsByTingkat,
+          attempts: attemptsCount,
+        }),
       });
-      setGenerated(res.data.generated || []);
+      if (!response.ok || !response.body) {
+        throw new Error('Server gagal memulai streaming progress.');
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+      let finalData = null;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          let evt;
+          try { evt = JSON.parse(trimmed); } catch { continue; }
+          if (evt.type === 'progress') {
+            setGenProgress(Number(evt.percent) || 0);
+            setGenStage(evt.stage || 'Memproses...');
+            setGenLogs(prev => [...prev.slice(-14), `${evt.percent}% — ${evt.stage}`]);
+          } else if (evt.type === 'done') {
+            setGenProgress(100);
+            setGenStage(evt.stage || 'Selesai!');
+            setGenLogs(prev => [...prev.slice(-14), `100% — ${evt.stage}`]);
+            finalData = evt.data;
+          } else if (evt.type === 'error') {
+            throw new Error(evt.message || 'Gagal generate jadwal.');
+          }
+        }
+      }
+
+      if (finalData) {
+        setGenerated(finalData.generated || []);
+        setFailed(finalData.failed || []);
+        setCapacityWarnings(finalData.capacityWarnings || null);
+        setLinearWarnings(finalData.linearWarnings || []);
+        setQualityScore(finalData.qualityScore ?? null);
+        setScheduleMetrics(finalData.metrics ?? null);
+        setPreviewTab('matrix');
+        setSelectedClass('');
+        setSelectedGuruPreview('');
+        if ((finalData.totalUnassigned || 0) === 0) {
+          toast.success('Semua kartu jadwal 100% berhasil terpasang!');
+        } else {
+          toast.warn(`Generate selesai. Masih ada ${finalData.totalUnassigned} JP belum terpasang — silakan klik Optimalisasi.`);
+        }
+      }
+    } catch (err) {
+      toast.error(err?.message || 'Gagal generate jadwal.');
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handleOptimizeUnassigned = async () => {
+    if (!generated?.length || optimizing) return;
+    setOptimizing(true);
+    try {
+      const res = await api.post('/scheduler/optimize', {
+        schedule: generated,
+        failed: failed || [],
+        days,
+        slotsByTingkat,
+        hoursByDay,
+      }, { skipToast: true });
+      setGenerated(res.data.schedule || generated);
       setFailed(res.data.failed || []);
-      setCapacityWarnings(res.data.capacityWarnings || null);
-      setLinearWarnings(res.data.linearWarnings || []);
-      setQualityScore(res.data.qualityScore ?? null);
-      setScheduleMetrics(res.data.metrics ?? null);
-      setPreviewTab('matrix');
-      setSelectedClass('');
-      setSelectedGuruPreview('');
-    } finally { setGenerating(false); }
+      setQualityScore(res.data.qualityScore ?? qualityScore);
+      setScheduleMetrics(res.data.metrics ?? scheduleMetrics);
+      if ((res.data.placedCount || 0) > 0) {
+        toast.success(res.data.message);
+      } else if ((res.data.remainingCount || 0) === 0) {
+        toast.success('Semua kartu sudah terpasang 100%!');
+      } else {
+        toast.warn(res.data.message);
+      }
+    } catch (err) {
+      toast.error(err?.response?.data?.message || 'Gagal menjalankan optimalisasi.');
+    } finally {
+      setOptimizing(false);
+    }
+  };
+
+  const handleLoadActiveSchedule = async () => {
+    try {
+      const res = await api.get('/schedule', { skipToast: true });
+      const activeRows = (res.data || []).map(r => ({
+        hari: r.hari,
+        jamKe: String(r.jamKe),
+        kelas: String(r.kelas),
+        mapelId: String(r.mapelId),
+        guruId: String(r.guruId),
+        locked: false,
+      }));
+      if (!activeRows.length) {
+        toast.info('Belum ada jadwal aktif di database.');
+        return;
+      }
+      setGenerated(activeRows);
+      setFailed([]);
+      setAscBoardMode(true);
+      toast.success(`Berhasil memuat ${activeRows.length} slot jadwal aktif ke Board Drag & Drop.`);
+    } catch {
+      toast.error('Gagal memuat jadwal aktif.');
+    }
   };
 
   const handleToggleLockCard = async (row, currentlyLocked) => {
@@ -2330,17 +2442,46 @@ export default function AutoSchedule() {
                   <option value={12}>12x (Maksimal)</option>
                 </select>
               </div>
-              <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
+              <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
                 <button className="btn" onClick={handleRegenerate}>Generate Jadwal</button>
+                <button
+                  type="button"
+                  onClick={handleLoadActiveSchedule}
+                  style={{ padding: '10px 16px', borderRadius: 8, border: '1.5px solid #0f766e', background: '#ccfbf1', color: '#115e59', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  Muat Jadwal Aktif (Drag &amp; Drop)
+                </button>
                 <button className="btn outline" onClick={() => setStep(4)}>← Kembali</button>
               </div>
             </div>
           )}
 
           {generating && (
-            <div style={{ textAlign: 'center', padding: '48px 0', color: '#64748b' }}>
-              <div style={{ fontSize: 36, marginBottom: 14 }}>⏳</div>
-              Sedang generate jadwal ({attemptsCount}x optimasi skor)... mencari susunan terbaik
+            <div style={{ padding: '28px 20px', maxWidth: 680, margin: '0 auto' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <div style={{ fontWeight: 700, fontSize: 15, color: '#0f172a' }}>
+                  {genStage || 'Sedang menyusun jadwal otomatis...'}
+                </div>
+                <div style={{ fontWeight: 800, fontSize: 18, color: '#2563eb' }}>{genProgress}%</div>
+              </div>
+              <div style={{ width: '100%', height: 14, background: '#e2e8f0', borderRadius: 999, overflow: 'hidden', marginBottom: 14 }}>
+                <div
+                  style={{
+                    width: `${Math.max(3, Math.min(100, genProgress))}%`,
+                    height: '100%',
+                    background: 'linear-gradient(90deg, #2563eb 0%, #0ea5e9 100%)',
+                    borderRadius: 999,
+                    transition: 'width 0.35s ease',
+                  }}
+                />
+              </div>
+              <div style={{ background: '#0f172a', color: '#e2e8f0', borderRadius: 10, padding: '10px 14px', fontFamily: 'monospace', fontSize: 12, maxHeight: 165, overflowY: 'auto', display: 'grid', gap: 4 }}>
+                {genLogs.map((log, i) => (
+                  <div key={i} style={{ opacity: i === genLogs.length - 1 ? 1 : 0.72 }}>
+                    › {log}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 
@@ -2360,6 +2501,8 @@ export default function AutoSchedule() {
                 onToggleLock={handleToggleLockCard}
                 onRegenerate={handleRegenerate}
                 regenerating={generating}
+                onOptimize={handleOptimizeUnassigned}
+                optimizing={optimizing}
                 onImportXmlRows={(rows) => {
                   setGenerated(rows);
                   setFailed([]);

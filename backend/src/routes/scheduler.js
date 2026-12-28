@@ -250,6 +250,148 @@ router.post('/generate', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// Real-time streaming generate endpoint (NDJSON progress + final result)
+router.post('/generate-stream', async (req, res) => {
+  res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  const send = (obj) => {
+    try { res.write(JSON.stringify(obj) + '\n'); } catch { /* client closed */ }
+  };
+
+  try {
+    const { days, hoursByDay, slotsByTingkat, hoursByDayByTingkat, attempts } = req.body || {};
+    const numAttempts = Math.min(12, Math.max(1, Number(attempts) || 4));
+    send({ type: 'progress', percent: 5, stage: 'Memuat data guru, mapel, kelas & batasan...', attempt: 0, totalAttempts: numAttempts });
+
+    const [teacherLimits, subjectLimits, classes] = await Promise.all([
+      config.getTeacherLimits(),
+      config.getSubjectLimits(),
+      config.getClasses(),
+    ]);
+    const teacherLimitsMap = new Map(teacherLimits.map(l => [Number(l.teacher_id), {
+      maxGapsPerDay: l.max_gaps_per_day,
+      maxConsecutive: l.max_consecutive_lessons,
+      avoidFirstSlot: l.avoid_first_slot,
+      avoidLastSlot: l.avoid_last_slot,
+    }]));
+    const subjectLimitsMap = new Map(subjectLimits.map(l => [String(l.subject_id), {
+      cardPattern: l.card_pattern,
+      minDaysApart: l.min_days_apart,
+    }]));
+
+    let bestResult = null;
+    let bestMetrics = null;
+
+    for (let i = 0; i < numAttempts; i++) {
+      const startPct = Math.round(10 + (i / numAttempts) * 70);
+      send({
+        type: 'progress',
+        percent: startPct,
+        stage: `Menyusun jadwal percobaan ${i + 1} dari ${numAttempts} (solver berlapis)...`,
+        attempt: i + 1,
+        totalAttempts: numAttempts,
+        bestUnassigned: bestResult?.totalUnassigned ?? null,
+        bestScore: bestMetrics?.score ?? null,
+      });
+
+      const candidate = await scheduler.generateSchedule({ days, hoursByDay, slotsByTingkat, hoursByDayByTingkat });
+      const metrics = advanced.scoreSchedule(candidate.schedule, {
+        teacherLimitsMap,
+        subjectLimitsMap,
+        classes,
+        days: days || [],
+        slotsByTingkat,
+        unassignedCount: candidate.totalUnassigned || 0,
+      });
+
+      if (!bestMetrics || metrics.penalty < bestMetrics.penalty) {
+        bestResult = candidate;
+        bestMetrics = metrics;
+      }
+
+      const afterPct = Math.round(10 + ((i + 1) / numAttempts) * 70);
+      send({
+        type: 'progress',
+        percent: afterPct,
+        stage: `Percobaan ${i + 1}/${numAttempts} selesai — terbaik: ${bestResult.totalUnassigned} belum terpasang, skor ${bestMetrics.score}/100`,
+        attempt: i + 1,
+        totalAttempts: numAttempts,
+        bestUnassigned: bestResult.totalUnassigned,
+        bestScore: bestMetrics.score,
+      });
+
+      if (bestResult.totalUnassigned === 0 && bestMetrics.totalGaps === 0) break;
+    }
+
+    // Automatic final optimization pass if any cards are still unassigned
+    if (bestResult && bestResult.totalUnassigned > 0 && bestResult.failed?.length > 0) {
+      send({
+        type: 'progress',
+        percent: 88,
+        stage: `Optimalisasi otomatis: mencoba memasang ${bestResult.totalUnassigned} kartu tersisa...`,
+        bestUnassigned: bestResult.totalUnassigned,
+        bestScore: bestMetrics?.score ?? 0,
+      });
+      const opt = await advanced.optimizeUnassigned({
+        schedule: bestResult.schedule,
+        failed: bestResult.failed,
+        days: days || [],
+        slotsByTingkat,
+        hoursByDay,
+      });
+      if (opt.placedCount > 0) {
+        bestResult.schedule = opt.schedule;
+        bestResult.failed = opt.failed;
+        bestResult.totalUnassigned = opt.remainingCount;
+        bestMetrics = opt.metrics;
+      }
+      send({
+        type: 'progress',
+        percent: 96,
+        stage: opt.placedCount > 0
+          ? `Optimalisasi berhasil memasang +${opt.placedCount} kartu! Sisa: ${bestResult.totalUnassigned} JP.`
+          : `Selesai memeriksa slot alternatif (sisa ${bestResult.totalUnassigned} JP).`,
+        bestUnassigned: bestResult.totalUnassigned,
+        bestScore: bestMetrics?.score ?? 0,
+      });
+    }
+
+    send({
+      type: 'done',
+      percent: 100,
+      stage: bestResult.totalUnassigned === 0
+        ? 'Selesai! Semua kartu 100% terpasang.'
+        : `Selesai. Tersisa ${bestResult.totalUnassigned} kartu (klik tombol Optimalisasi di board).`,
+      data: {
+        generated: bestResult.schedule,
+        failed: bestResult.failed,
+        failedByClass: bestResult.failedByClass,
+        linearWarnings: bestResult.linearWarnings,
+        capacityWarnings: bestResult.capacityWarnings,
+        totalUnassigned: bestResult.totalUnassigned,
+        qualityScore: bestMetrics?.score ?? 100,
+        metrics: bestMetrics,
+        attemptsUsed: numAttempts,
+      },
+    });
+  } catch (e) {
+    send({ type: 'error', message: e.message || 'Gagal generate jadwal.' });
+  } finally {
+    res.end();
+  }
+});
+
+// Optimize / Auto-place remaining unassigned cards
+router.post('/optimize', async (req, res, next) => {
+  try {
+    const result = await advanced.optimizeUnassigned(req.body || {});
+    res.json(result);
+  } catch (e) { next(e); }
+});
+
 // Pre-check / Advisor (like aSc "Test")
 router.post('/diagnose', async (req, res, next) => {
   try {
