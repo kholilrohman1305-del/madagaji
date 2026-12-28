@@ -382,137 +382,191 @@ async function optimizeUnassigned({ schedule = [], failed = [], days = [], slots
   });
 
   const placedLogs = [];
-  const stillFailedUnits = [];
 
-  for (const unit of queue) {
+  // Index helper to find teacher's row at (teacherId, day, hour)
+  const findTeacherRowIdx = (teacherId, day, hour) => {
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (!r) continue;
+      if (String(r.guruId) === String(teacherId) && r.hari === day && String(r.jamKe) === String(hour)) return i;
+    }
+    return -1;
+  };
+
+  // Try to relocate an existing non-locked row `rIdx` to any valid free slot in its own class
+  const tryRelocateRow = (rIdx, ignoreLoad = false, forbiddenSlotKey = '') => {
+    const r = rows[rIdx];
+    if (!r || r.locked) return null;
+    const rCls = classMap.get(String(r.kelas));
+    const rTingkat = extractTingkatLocal(rCls?.name || '');
+    const orig = { ...r };
+    unindexRow(orig);
+    for (const d of activeDays) {
+      for (const h of getSlotsFor(rTingkat, d)) {
+        if (d === orig.hari && String(h) === String(orig.jamKe)) continue;
+        if (forbiddenSlotKey && `${orig.kelas}|${d}|${h}` === forbiddenSlotKey) continue;
+        if (canPlace(orig.kelas, orig.mapelId, orig.guruId, d, h, ignoreLoad)) {
+          const moved = { ...orig, hari: d, jamKe: String(h) };
+          rows[rIdx] = moved;
+          indexRow(rIdx, moved);
+          return { orig, moved, rIdx };
+        }
+      }
+    }
+    // rollback
+    indexRow(rIdx, orig);
+    return null;
+  };
+
+  // Try to place a single unit with escalating strategies (Passes 1..4)
+  const tryPlaceUnit = (unit, ignoreLoad = false) => {
     const cls = classMap.get(unit.kelas);
-    if (!cls) { stillFailedUnits.push(unit); continue; }
+    if (!cls) return false;
     const tingkat = extractTingkatLocal(cls.name);
     const candidates = teachers.filter((t) => {
       if (!canTeacherTeachClass(teacherSubjects, t.id, unit.mapelId, tingkat, unit.kelas)) return false;
       const pref = tLimitMap.get(String(t.id))?.class_gender_pref || 'both';
       return genderPrefAllowed(pref, cls.kelas_type);
     });
+    const sLim = sLimitMap.get(String(unit.mapelId));
 
-    let placed = false;
-
-    // Pass 1: Direct free slot respecting all constraints
+    // Pass 1: Direct free slot
     for (const teacher of candidates) {
-      if (placed) break;
+      const tLim = tLimitMap.get(String(teacher.id));
+      if (!ignoreLoad && tLim?.max_hours_per_week != null && (teacherWeekLoad.get(String(teacher.id)) || 0) >= Number(tLim.max_hours_per_week)) continue;
       for (const day of activeDays) {
-        if (placed) break;
+        if (!ignoreLoad && tLim?.max_hours_per_day != null && (teacherDayLoad.get(`${teacher.id}|${day}`) || 0) >= Number(tLim.max_hours_per_day)) continue;
         for (const hour of getSlotsFor(tingkat, day)) {
-          if (canPlace(unit.kelas, unit.mapelId, teacher.id, day, hour, false)) {
-            const newRow = {
-              hari: day,
-              jamKe: String(hour),
-              kelas: unit.kelas,
-              mapelId: unit.mapelId,
-              guruId: String(teacher.id),
-              locked: false,
-            };
+          if (canPlace(unit.kelas, unit.mapelId, teacher.id, day, hour, ignoreLoad)) {
+            const newRow = { hari: day, jamKe: String(hour), kelas: unit.kelas, mapelId: unit.mapelId, guruId: String(teacher.id), locked: false };
             const idx = rows.length;
             rows.push(newRow);
             indexRow(idx, newRow);
             placedLogs.push(`${cls.name} • ${subjectMap.get(unit.mapelId)?.name || unit.mapelId} → ${day} J${hour} (${teacher.name})`);
-            placed = true;
-            break;
+            return true;
           }
         }
       }
     }
 
-    // Pass 2: 1-hop ejection (relocate a non-locked blocker in the target class to another free slot)
-    if (!placed) {
-      for (const teacher of candidates) {
-        if (placed) break;
-        for (const day of activeDays) {
-          if (placed) break;
-          for (const hour of getSlotsFor(tingkat, day)) {
-            const tLim = tLimitMap.get(String(teacher.id));
-            const sLim = sLimitMap.get(String(unit.mapelId));
-            if (!teacherSlotAllowed(tLim, day, hour)) continue;
-            if (!subjectSlotAllowedLocal(sLim, day, hour)) continue;
-            if (teacherBusy.has(`${teacher.id}|${day}|${hour}`)) continue;
-            if (!roomAvailable(unit.mapelId, day, hour, unit.kelas)) continue;
-            if (tLim?.max_hours_per_week != null && (teacherWeekLoad.get(String(teacher.id)) || 0) >= Number(tLim.max_hours_per_week)) continue;
-            if (tLim?.max_hours_per_day != null && (teacherDayLoad.get(`${teacher.id}|${day}`) || 0) >= Number(tLim.max_hours_per_day)) continue;
-
-            const blockerIdx = classSlotMap.get(`${unit.kelas}|${day}|${hour}`);
-            if (blockerIdx === undefined) continue;
-            const blocker = rows[blockerIdx];
-            if (!blocker || blocker.locked) continue;
-
-            // Try moving blocker to any free slot in the same class
-            unindexRow(blocker);
-            let moved = false;
-            for (const bDay of activeDays) {
-              if (moved) break;
-              for (const bHour of getSlotsFor(tingkat, bDay)) {
-                if (bDay === day && Number(bHour) === Number(hour)) continue;
-                if (canPlace(blocker.kelas, blocker.mapelId, blocker.guruId, bDay, bHour, false)) {
-                  const movedBlocker = { ...blocker, hari: bDay, jamKe: String(bHour) };
-                  rows[blockerIdx] = movedBlocker;
-                  indexRow(blockerIdx, movedBlocker);
-
-                  const newRow = {
-                    hari: day,
-                    jamKe: String(hour),
-                    kelas: unit.kelas,
-                    mapelId: unit.mapelId,
-                    guruId: String(teacher.id),
-                    locked: false,
-                  };
-                  const newIdx = rows.length;
-                  rows.push(newRow);
-                  indexRow(newIdx, newRow);
-                  placedLogs.push(`${cls.name} • ${subjectMap.get(unit.mapelId)?.name || unit.mapelId} → ${day} J${hour} (menggeser ${subjectMap.get(String(blocker.mapelId))?.name || blocker.mapelId} ke ${bDay} J${bHour})`);
-                  moved = true;
-                  placed = true;
-                  break;
-                }
-              }
-            }
-            if (!moved) {
-              // restore blocker
-              indexRow(blockerIdx, blocker);
-            }
-            if (placed) break;
+    // Pass 2: Class-side 1-hop ejection (target slot occupied by non-locked blocker B, teacher T is free)
+    for (const teacher of candidates) {
+      const tLim = tLimitMap.get(String(teacher.id));
+      if (!ignoreLoad && tLim?.max_hours_per_week != null && (teacherWeekLoad.get(String(teacher.id)) || 0) >= Number(tLim.max_hours_per_week)) continue;
+      for (const day of activeDays) {
+        if (!ignoreLoad && tLim?.max_hours_per_day != null && (teacherDayLoad.get(`${teacher.id}|${day}`) || 0) >= Number(tLim.max_hours_per_day)) continue;
+        for (const hour of getSlotsFor(tingkat, day)) {
+          if (!teacherSlotAllowed(tLim, day, hour) || !subjectSlotAllowedLocal(sLim, day, hour)) continue;
+          if (teacherBusy.has(`${teacher.id}|${day}|${hour}`)) continue;
+          if (!roomAvailable(unit.mapelId, day, hour, unit.kelas)) continue;
+          const bIdx = classSlotMap.get(`${unit.kelas}|${day}|${hour}`);
+          if (bIdx === undefined) continue;
+          const moved = tryRelocateRow(bIdx, ignoreLoad, `${unit.kelas}|${day}|${hour}`);
+          if (moved) {
+            const newRow = { hari: day, jamKe: String(hour), kelas: unit.kelas, mapelId: unit.mapelId, guruId: String(teacher.id), locked: false };
+            const idx = rows.length;
+            rows.push(newRow);
+            indexRow(idx, newRow);
+            placedLogs.push(`${cls.name} • ${subjectMap.get(unit.mapelId)?.name || unit.mapelId} → ${day} J${hour} (geser ${subjectMap.get(String(moved.orig.mapelId))?.name || moved.orig.mapelId})`);
+            return true;
           }
         }
       }
     }
 
-    // Pass 3: Soft-relax teacher load limit ONLY (still strictly respecting busy/availability/PA-PI/room!)
-    if (!placed) {
-      for (const teacher of candidates) {
-        if (placed) break;
-        for (const day of activeDays) {
-          if (placed) break;
-          for (const hour of getSlotsFor(tingkat, day)) {
-            if (canPlace(unit.kelas, unit.mapelId, teacher.id, day, hour, true)) {
-              const newRow = {
-                hari: day,
-                jamKe: String(hour),
-                kelas: unit.kelas,
-                mapelId: unit.mapelId,
-                guruId: String(teacher.id),
-                locked: false,
-              };
-              const idx = rows.length;
-              rows.push(newRow);
-              indexRow(idx, newRow);
-              placedLogs.push(`${cls.name} • ${subjectMap.get(unit.mapelId)?.name || unit.mapelId} → ${day} J${hour} (${teacher.name}, toleransi beban)`);
-              placed = true;
-              break;
+    // Pass 3: Teacher-side eviction (target class slot FREE, teacher T busy in another class c2 → move c2's row!)
+    for (const teacher of candidates) {
+      const tLim = tLimitMap.get(String(teacher.id));
+      if (!ignoreLoad && tLim?.max_hours_per_week != null && (teacherWeekLoad.get(String(teacher.id)) || 0) >= Number(tLim.max_hours_per_week)) continue;
+      for (const day of activeDays) {
+        for (const hour of getSlotsFor(tingkat, day)) {
+          if (!teacherSlotAllowed(tLim, day, hour) || !subjectSlotAllowedLocal(sLim, day, hour)) continue;
+          if (classSlotMap.has(`${unit.kelas}|${day}|${hour}`)) continue;
+          if (!teacherBusy.has(`${teacher.id}|${day}|${hour}`)) continue;
+          if (!roomAvailable(unit.mapelId, day, hour, unit.kelas)) continue;
+          const tIdx = findTeacherRowIdx(teacher.id, day, hour);
+          if (tIdx < 0) continue;
+          const moved = tryRelocateRow(tIdx, ignoreLoad);
+          if (moved) {
+            if (!canPlace(unit.kelas, unit.mapelId, teacher.id, day, hour, ignoreLoad)) {
+              // rollback teacher-side move
+              unindexRow(moved.moved);
+              rows[moved.rIdx] = moved.orig;
+              indexRow(moved.rIdx, moved.orig);
+              continue;
             }
+            const newRow = { hari: day, jamKe: String(hour), kelas: unit.kelas, mapelId: unit.mapelId, guruId: String(teacher.id), locked: false };
+            const idx = rows.length;
+            rows.push(newRow);
+            indexRow(idx, newRow);
+            placedLogs.push(`${cls.name} • ${subjectMap.get(unit.mapelId)?.name || unit.mapelId} → ${day} J${hour} (eviksi guru dari ${classMap.get(String(moved.orig.kelas))?.name || moved.orig.kelas})`);
+            return true;
           }
         }
       }
     }
 
-    if (!placed) stillFailedUnits.push(unit);
+    // Pass 4: Dual-side atomic swap (target class occupied by B AND teacher T busy in c2 → move BOTH!)
+    for (const teacher of candidates) {
+      const tLim = tLimitMap.get(String(teacher.id));
+      if (!ignoreLoad && tLim?.max_hours_per_week != null && (teacherWeekLoad.get(String(teacher.id)) || 0) >= Number(tLim.max_hours_per_week)) continue;
+      for (const day of activeDays) {
+        for (const hour of getSlotsFor(tingkat, day)) {
+          if (!teacherSlotAllowed(tLim, day, hour) || !subjectSlotAllowedLocal(sLim, day, hour)) continue;
+          const bIdx = classSlotMap.get(`${unit.kelas}|${day}|${hour}`);
+          const tIdx = findTeacherRowIdx(teacher.id, day, hour);
+          if (bIdx === undefined || tIdx < 0 || bIdx === tIdx) continue;
+          if (rows[bIdx]?.locked || rows[tIdx]?.locked) continue;
+          if (!roomAvailable(unit.mapelId, day, hour, unit.kelas)) continue;
+
+          const movedT = tryRelocateRow(tIdx, ignoreLoad, `${unit.kelas}|${day}|${hour}`);
+          if (!movedT) continue;
+          const movedB = tryRelocateRow(bIdx, ignoreLoad, `${unit.kelas}|${day}|${hour}`);
+          if (!movedB || !canPlace(unit.kelas, unit.mapelId, teacher.id, day, hour, ignoreLoad)) {
+            if (movedB) {
+              unindexRow(movedB.moved);
+              rows[movedB.rIdx] = movedB.orig;
+              indexRow(movedB.rIdx, movedB.orig);
+            }
+            unindexRow(movedT.moved);
+            rows[movedT.rIdx] = movedT.orig;
+            indexRow(movedT.rIdx, movedT.orig);
+            continue;
+          }
+
+          const newRow = { hari: day, jamKe: String(hour), kelas: unit.kelas, mapelId: unit.mapelId, guruId: String(teacher.id), locked: false };
+          const idx = rows.length;
+          rows.push(newRow);
+          indexRow(idx, newRow);
+          placedLogs.push(`${cls.name} • ${subjectMap.get(unit.mapelId)?.name || unit.mapelId} → ${day} J${hour} (tukar ganda)`);
+          return true;
+        }
+      }
+    }
+
+    return false;
+  };
+
+  // Run multi-round optimization: strict first, then load-relaxed passes
+  let pending = [...queue];
+  for (const ignoreLoad of [false, true]) {
+    let improved = true;
+    let rounds = 0;
+    while (improved && pending.length > 0 && rounds < 4) {
+      improved = false;
+      rounds++;
+      const nextPending = [];
+      for (const unit of pending) {
+        if (tryPlaceUnit(unit, ignoreLoad)) {
+          improved = true;
+        } else {
+          nextPending.push(unit);
+        }
+      }
+      pending = nextPending;
+    }
   }
+  const stillFailedUnits = pending;
 
   // Group remaining failed units back
   const failedMap = new Map();
