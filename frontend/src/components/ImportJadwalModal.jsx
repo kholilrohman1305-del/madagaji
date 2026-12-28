@@ -22,8 +22,9 @@ export default function ImportJadwalModal({ open, onClose, onImported }) {
   const [preview, setPreview] = useState(null);
   const [mode, setMode] = useState('replace');
   const [rowFilter, setRowFilter] = useState('all'); // all | invalid
-  const [showNormalized, setShowNormalized] = useState(false);
+  const [showNormalized, setShowNormalized] = useState(true);
   const [showConflicts, setShowConflicts] = useState(true);
+  const [rememberAliases, setRememberAliases] = useState(true);
 
   // Manual mapping overrides: { [rawName]: id }
   const [teacherOverrides, setTeacherOverrides] = useState({});
@@ -109,9 +110,9 @@ export default function ImportJadwalModal({ open, onClose, onImported }) {
   const resolvedRows = useMemo(() => {
     if (!preview?.rows) return [];
     return preview.rows.map((r) => {
-      const tId = r.guruId || teacherOverrides[r.guruRaw] || null;
-      const sId = r.mapelId || subjectOverrides[r.mapelRaw] || null;
-      const cId = r.kelasId || classOverrides[r.kelasRaw] || null;
+      const tId = teacherOverrides[r.guruRaw] || r.guruId || null;
+      const sId = subjectOverrides[r.mapelRaw] || r.mapelId || null;
+      const cId = classOverrides[r.kelasRaw] || r.kelasId || null;
       return {
         ...r,
         resolvedGuruId: tId,
@@ -208,7 +209,14 @@ export default function ImportJadwalModal({ open, onClose, onImported }) {
         mapelRaw: r.mapelRaw,
         guruRaw: r.guruRaw,
       }));
-      const res = await api.post('/schedule/import-apply', { rows: payloadRows, mode }, { skipToast: true });
+      const aliasesToSave = rememberAliases
+        ? {
+            teachers: Object.entries(teacherOverrides).map(([raw, targetId]) => ({ raw, targetId })),
+            subjects: Object.entries(subjectOverrides).map(([raw, targetId]) => ({ raw, targetId })),
+            classes: Object.entries(classOverrides).map(([raw, targetId]) => ({ raw, targetId })),
+          }
+        : null;
+      const res = await api.post('/schedule/import-apply', { rows: payloadRows, mode, aliasesToSave }, { skipToast: true });
       toast.success(res.data?.message || 'Jadwal berhasil diimpor.');
       onImported?.();
       handleClose();
@@ -417,10 +425,13 @@ export default function ImportJadwalModal({ open, onClose, onImported }) {
                     borderRadius: 8,
                     border: '1px solid #cbd5e1',
                     background: '#fff',
+                    color: '#1e293b',
+                    fontWeight: 600,
                     cursor: 'pointer',
+                    boxShadow: 'none',
                   }}
                 >
-                  <RefreshCw size={14} /> Ganti File
+                  <RefreshCw size={14} color="#1e293b" /> Ganti File
                 </button>
               </div>
 
@@ -543,27 +554,66 @@ export default function ImportJadwalModal({ open, onClose, onImported }) {
                       justifyContent: 'space-between',
                       alignItems: 'center',
                       cursor: 'pointer',
-                      fontWeight: 600,
+                      fontWeight: 700,
                       fontSize: 13,
                       color: '#1e40af',
+                      boxShadow: 'none',
                     }}
                   >
                     <span>
-                      Penyesuaian Otomatis Nama Excel → Database (
+                      Penyesuaian Otomatis Nama Excel → Database MadaGaji (
                       {preview.normalized.teachers.length +
                         preview.normalized.subjects.length +
                         preview.normalized.classes.length}{' '}
-                      entri)
+                      entri — bisa diubah jika perlu)
                     </span>
                     <span style={{ fontSize: 12 }}>{showNormalized ? 'Sembunyikan' : 'Lihat Detail'}</span>
                   </button>
                   {showNormalized && (
-                    <div style={{ marginTop: 10, display: 'grid', gap: 4, fontSize: 12, maxHeight: 160, overflowY: 'auto' }}>
-                      {[...preview.normalized.classes, ...preview.normalized.subjects, ...preview.normalized.teachers].map((item) => (
-                        <div key={`${item.raw}-${item.matched.id}`} style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#1e3a8a' }}>
-                          <span style={{ color: '#475569' }}>{item.raw}</span>
-                          <ArrowRight size={12} />
-                          <strong>{item.matched.name}</strong>
+                    <div style={{ marginTop: 10, display: 'grid', gap: 6, fontSize: 12, maxHeight: 240, overflowY: 'auto' }}>
+                      {preview.normalized.classes.map((item) => (
+                        <div key={`c-${item.raw}`} style={{ display: 'grid', gridTemplateColumns: 'minmax(170px, 1fr) 22px minmax(220px, 1.3fr)', gap: 6, alignItems: 'center', background: '#fff', padding: '5px 8px', borderRadius: 6, border: '1px solid #dbeafe' }}>
+                          <span style={{ color: '#334155', fontWeight: 600 }}>[Kelas] {item.raw}</span>
+                          <ArrowRight size={13} color="#2563eb" />
+                          <select
+                            value={classOverrides[item.raw] || String(item.matched.id)}
+                            onChange={(e) => setClassOverrides((prev) => ({ ...prev, [item.raw]: e.target.value }))}
+                            style={{ fontSize: 12, padding: '4px 6px', color: '#0f172a', background: '#fff' }}
+                          >
+                            {preview.master.classes.map((opt) => (
+                              <option key={opt.id} value={String(opt.id)}>{opt.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                      ))}
+                      {preview.normalized.subjects.map((item) => (
+                        <div key={`s-${item.raw}`} style={{ display: 'grid', gridTemplateColumns: 'minmax(170px, 1fr) 22px minmax(220px, 1.3fr)', gap: 6, alignItems: 'center', background: '#fff', padding: '5px 8px', borderRadius: 6, border: '1px solid #dbeafe' }}>
+                          <span style={{ color: '#334155', fontWeight: 600 }}>[Mapel] {item.raw}</span>
+                          <ArrowRight size={13} color="#2563eb" />
+                          <select
+                            value={subjectOverrides[item.raw] || String(item.matched.id)}
+                            onChange={(e) => setSubjectOverrides((prev) => ({ ...prev, [item.raw]: e.target.value }))}
+                            style={{ fontSize: 12, padding: '4px 6px', color: '#0f172a', background: '#fff' }}
+                          >
+                            {preview.master.subjects.map((opt) => (
+                              <option key={opt.id} value={String(opt.id)}>{opt.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                      ))}
+                      {preview.normalized.teachers.map((item) => (
+                        <div key={`t-${item.raw}`} style={{ display: 'grid', gridTemplateColumns: 'minmax(170px, 1fr) 22px minmax(220px, 1.3fr)', gap: 6, alignItems: 'center', background: '#fff', padding: '5px 8px', borderRadius: 6, border: '1px solid #dbeafe' }}>
+                          <span style={{ color: '#334155', fontWeight: 600 }}>{item.raw}</span>
+                          <ArrowRight size={13} color="#2563eb" />
+                          <select
+                            value={teacherOverrides[item.raw] || String(item.matched.id)}
+                            onChange={(e) => setTeacherOverrides((prev) => ({ ...prev, [item.raw]: e.target.value }))}
+                            style={{ fontSize: 12, padding: '4px 6px', color: '#0f172a', background: '#fff' }}
+                          >
+                            {preview.master.teachers.map((opt) => (
+                              <option key={opt.id} value={String(opt.id)}>{opt.name}</option>
+                            ))}
+                          </select>
                         </div>
                       ))}
                     </div>
@@ -727,6 +777,14 @@ export default function ImportJadwalModal({ open, onClose, onImported }) {
                   onChange={() => setMode('merge')}
                 />
                 <span>Gabung / Update per Slot</span>
+              </label>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer', color: '#0f766e', fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={rememberAliases}
+                  onChange={(e) => setRememberAliases(e.target.checked)}
+                />
+                <span>Ingat padanan nama untuk import berikutnya</span>
               </label>
             </div>
           ) : (

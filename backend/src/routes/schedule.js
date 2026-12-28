@@ -32,10 +32,11 @@ router.post('/import-preview', upload.single('file'), async (req, res, next) => 
 
 router.post('/import-apply', async (req, res, next) => {
   try {
-    const { rows, mode } = req.body || {};
+    const { rows, mode, aliasesToSave } = req.body || {};
     const result = await scheduleImport.applyScheduleImport({
       rows,
       mode: mode === 'merge' ? 'merge' : 'replace',
+      aliasesToSave: aliasesToSave || null,
     });
     schedule.invalidateScheduleCache();
     res.json(result);

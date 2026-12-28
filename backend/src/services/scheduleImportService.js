@@ -24,6 +24,68 @@ const TEACHER_ALIASES = {
   'nurul kholifah': 'Nurul Chusaibina',
 };
 
+let aliasTableReady = false;
+async function ensureAliasTable() {
+  if (aliasTableReady) return;
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS schedule_import_aliases (
+        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        entity_type ENUM('teacher','subject','class') NOT NULL,
+        raw_norm VARCHAR(191) NOT NULL,
+        raw_label VARCHAR(191) NULL,
+        target_id VARCHAR(32) NOT NULL,
+        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uniq_alias_entity_norm (entity_type, raw_norm)
+      )
+    `);
+    aliasTableReady = true;
+  } catch (err) {
+    console.warn('[scheduleImportService] alias table error:', err.message);
+  }
+}
+
+async function loadSavedAliases() {
+  await ensureAliasTable();
+  const out = { teacher: new Map(), subject: new Map(), class: new Map() };
+  try {
+    const [rows] = await pool.query('SELECT entity_type, raw_norm, target_id FROM schedule_import_aliases');
+    rows.forEach((r) => {
+      if (out[r.entity_type]) out[r.entity_type].set(String(r.raw_norm), String(r.target_id));
+    });
+  } catch { /* ignore */ }
+  return out;
+}
+
+async function saveAliases(aliases = {}) {
+  await ensureAliasTable();
+  const entries = [];
+  const pushGroup = (type, list) => {
+    if (!Array.isArray(list)) return;
+    list.forEach((item) => {
+      const raw = cellText(item?.raw);
+      const targetId = String(item?.targetId || '').trim();
+      const norm = basicNorm(raw);
+      if (!norm || !targetId) return;
+      entries.push([type, norm, raw.slice(0, 190), targetId]);
+    });
+  };
+  pushGroup('teacher', aliases.teachers);
+  pushGroup('subject', aliases.subjects);
+  pushGroup('class', aliases.classes);
+  if (!entries.length) return 0;
+
+  for (const [type, norm, label, targetId] of entries) {
+    await pool.query(
+      `INSERT INTO schedule_import_aliases (entity_type, raw_norm, raw_label, target_id)
+       VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE raw_label=VALUES(raw_label), target_id=VALUES(target_id)`,
+      [type, norm, label, targetId]
+    );
+  }
+  return entries.length;
+}
+
 function createScheduleId() {
   const time = Date.now().toString(36).slice(-6).toUpperCase().padStart(6, '0');
   const rand = randomBytes(2).toString('hex').slice(0, 3).toUpperCase();
@@ -144,11 +206,12 @@ function diceSimilarity(a, b) {
   return (2 * hits) / (a.length + b.length - 2);
 }
 
-function buildMatcher(items, isTeacher = false) {
+function buildMatcher(items, isTeacher = false, savedAliasMap = null) {
   const exactMap = new Map();
   const normMap = new Map();
   const titleMap = new Map();
   const phoneticMap = new Map();
+  const byIdMap = new Map();
 
   const indexed = items.map((item) => {
     const raw = cellText(item.name);
@@ -164,6 +227,7 @@ function buildMatcher(items, isTeacher = false) {
       noTitle,
       phon,
     };
+    byIdMap.set(entry.id, entry);
     if (!exactMap.has(exact)) exactMap.set(exact, entry);
     if (norm && !normMap.has(norm)) normMap.set(norm, entry);
     if (noTitle && !titleMap.has(noTitle)) titleMap.set(noTitle, entry);
@@ -182,6 +246,14 @@ function buildMatcher(items, isTeacher = false) {
     }
 
     const norm = basicNorm(raw);
+    // Check user-saved persistent alias from previous imports first
+    if (savedAliasMap && norm && savedAliasMap.has(norm)) {
+      const target = byIdMap.get(savedAliasMap.get(norm));
+      if (target) {
+        return { status: 'normalized', matched: { id: target.id, name: target.name }, suggestion: null, score: 1, savedAlias: true };
+      }
+    }
+
     if (norm && normMap.has(norm)) {
       const m = normMap.get(norm);
       return { status: 'normalized', matched: { id: m.id, name: m.name }, suggestion: null, score: 0.99 };
@@ -429,14 +501,15 @@ async function previewScheduleImport(buffer, options = {}) {
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(buffer);
 
-  const [{ chosen, availableSheets }, master] = await Promise.all([
+  const [{ chosen, availableSheets }, master, savedAliases] = await Promise.all([
     Promise.resolve(parseWorkbook(wb, options.sheetName || '')),
     fetchMasterEntities(),
+    loadSavedAliases(),
   ]);
 
-  const classMatcher = buildMatcher(master.classes, false);
-  const subjectMatcher = buildMatcher(master.subjects, false);
-  const teacherMatcher = buildMatcher(master.teachers, true);
+  const classMatcher = buildMatcher(master.classes, false, savedAliases.class);
+  const subjectMatcher = buildMatcher(master.subjects, false, savedAliases.subject);
+  const teacherMatcher = buildMatcher(master.teachers, true, savedAliases.teacher);
 
   const unmatchedTeachersMap = new Map();
   const unmatchedSubjectsMap = new Map();
@@ -562,9 +635,14 @@ async function previewScheduleImport(buffer, options = {}) {
   };
 }
 
-async function applyScheduleImport({ rows = [], mode = 'replace' }) {
+async function applyScheduleImport({ rows = [], mode = 'replace', aliasesToSave = null }) {
   if (!Array.isArray(rows) || rows.length === 0) {
     throw new Error('Tidak ada data jadwal untuk disimpan.');
+  }
+
+  let savedAliasCount = 0;
+  if (aliasesToSave) {
+    savedAliasCount = await saveAliases(aliasesToSave).catch(() => 0);
   }
 
   const master = await fetchMasterEntities();
@@ -656,7 +734,8 @@ async function applyScheduleImport({ rows = [], mode = 'replace' }) {
       mode,
       imported: values.length,
       deleted: deletedCount,
-      message: `Berhasil mengimpor ${values.length} slot jadwal${mode === 'replace' ? ' (mengganti seluruh jadwal lama)' : ' (digabung/update per slot)'}.`,
+      savedAliases: savedAliasCount,
+      message: `Berhasil mengimpor ${values.length} slot jadwal${mode === 'replace' ? ' (mengganti seluruh jadwal lama)' : ' (digabung/update per slot)'}${savedAliasCount > 0 ? ` & menyimpan ${savedAliasCount} padanan nama otomatis.` : '.'}`,
     };
   } catch (err) {
     await conn.rollback();
