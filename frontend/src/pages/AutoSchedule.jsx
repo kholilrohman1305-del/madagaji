@@ -3,6 +3,10 @@ import { useNavigate } from 'react-router-dom';
 import api from '../api';
 import { showConfirm } from '../utils/confirm';
 import { toast } from '../utils/toast';
+import SchedulerRoomsPanel from '../components/scheduler/SchedulerRoomsPanel';
+import SchedulerAdvisorPanel from '../components/scheduler/SchedulerAdvisorPanel';
+import SchedulerDraftsPanel from '../components/scheduler/SchedulerDraftsPanel';
+import SchedulerBoard from '../components/scheduler/SchedulerBoard';
 
 const ALL_DAYS = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu'];
 const TINGKAT_LIST = ['X', 'XI', 'XII'];
@@ -168,6 +172,10 @@ export default function AutoSchedule() {
   const [linearWarnings, setLinearWarnings] = useState([]);
   const [generating, setGenerating] = useState(false);
   const [previewTab, setPreviewTab] = useState('matrix');
+  const [ascBoardMode, setAscBoardMode] = useState(true);
+  const [qualityScore, setQualityScore] = useState(null);
+  const [scheduleMetrics, setScheduleMetrics] = useState(null);
+  const [attemptsCount, setAttemptsCount] = useState(4);
   const [selectedClass, setSelectedClass] = useState('');
   const [selectedGuruPreview, setSelectedGuruPreview] = useState('');
   const [conflictAlert, setConflictAlert] = useState(null);
@@ -265,7 +273,11 @@ export default function AutoSchedule() {
             availableSlots: Array.isArray(tl.available_slots) ? tl.available_slots.map(Number) : [],
             availableSlotsByDay: (tl.available_slots_by_day && typeof tl.available_slots_by_day === 'object') ? tl.available_slots_by_day : {},
             availableDays: Array.isArray(tl.available_days) ? tl.available_days : [],
-            classGenderPref: tl.class_gender_pref || 'both'
+            classGenderPref: tl.class_gender_pref || 'both',
+            maxGapsPerDay: tl.max_gaps_per_day ?? '',
+            maxConsecutive: tl.max_consecutive_lessons ?? '',
+            avoidFirstSlot: Boolean(tl.avoid_first_slot),
+            avoidLastSlot: Boolean(tl.avoid_last_slot),
           };
         });
         setTeacherLimitsLocal(tlMap);
@@ -274,7 +286,9 @@ export default function AutoSchedule() {
           slMap[sl.subject_id] = {
             slots: Array.isArray(sl.available_slots) ? sl.available_slots.map(Number) : [],
             days: Array.isArray(sl.available_days) ? sl.available_days : [],
-            slotsByDay: (sl.available_slots_by_day && typeof sl.available_slots_by_day === 'object') ? sl.available_slots_by_day : {}
+            slotsByDay: (sl.available_slots_by_day && typeof sl.available_slots_by_day === 'object') ? sl.available_slots_by_day : {},
+            cardPattern: sl.card_pattern || '',
+            minDaysApart: sl.min_days_apart ?? '',
           };
         });
         setSubjectLimitsLocal(slMap);
@@ -895,14 +909,20 @@ export default function AutoSchedule() {
       minLinier: l.minLinier !== '' ? Number(l.minLinier) : null,
       availableSlots: l.availableSlots?.length > 0 ? l.availableSlots.map(Number) : null,
       availableSlotsByDay: cleanByDay(l.availableSlotsByDay),
-      availableDays: l.availableDays?.length > 0 ? l.availableDays : null
+      availableDays: l.availableDays?.length > 0 ? l.availableDays : null,
+      maxGapsPerDay: l.maxGapsPerDay !== '' && l.maxGapsPerDay != null ? Number(l.maxGapsPerDay) : null,
+      maxConsecutive: l.maxConsecutive !== '' && l.maxConsecutive != null ? Number(l.maxConsecutive) : null,
+      avoidFirstSlot: Boolean(l.avoidFirstSlot),
+      avoidLastSlot: Boolean(l.avoidLastSlot),
     }));
     await api.put('/scheduler/teacher-limits-bulk', { limits });
     const subjectLimits = Object.entries(subjectLimitsLocal).map(([subjectId, v]) => ({
       subjectId,
       availableSlots: v?.slots?.length > 0 ? v.slots.map(Number) : null,
       availableSlotsByDay: cleanByDay(v?.slotsByDay),
-      availableDays: v?.days?.length > 0 ? v.days : null
+      availableDays: v?.days?.length > 0 ? v.days : null,
+      cardPattern: v?.cardPattern || '',
+      minDaysApart: v?.minDaysApart !== '' && v?.minDaysApart != null ? Number(v.minDaysApart) : null,
     }));
     if (subjectLimits.length > 0) {
       await api.put('/scheduler/subject-limits-bulk', { limits: subjectLimits });
@@ -1012,15 +1032,56 @@ export default function AutoSchedule() {
     setGenerating(true);
     setConflictAlert(null);
     try {
-      const res = await api.post('/scheduler/generate', { days, hoursByDay, slotsByTingkat });
+      const res = await api.post('/scheduler/generate', {
+        days,
+        hoursByDay,
+        slotsByTingkat,
+        attempts: attemptsCount,
+      });
       setGenerated(res.data.generated || []);
       setFailed(res.data.failed || []);
       setCapacityWarnings(res.data.capacityWarnings || null);
       setLinearWarnings(res.data.linearWarnings || []);
+      setQualityScore(res.data.qualityScore ?? null);
+      setScheduleMetrics(res.data.metrics ?? null);
       setPreviewTab('matrix');
       setSelectedClass('');
       setSelectedGuruPreview('');
     } finally { setGenerating(false); }
+  };
+
+  const handleToggleLockCard = async (row, currentlyLocked) => {
+    if (!row) return;
+    if (currentlyLocked) {
+      const existing = lockedSlots.find(
+        ls => String(ls.class_id) === String(row.kelas) && ls.hari === row.hari && String(ls.jam_ke) === String(row.jamKe)
+      );
+      if (existing?.id) {
+        await api.delete(`/scheduler/locked-slots/${existing.id}`);
+        setLockedSlots(prev => prev.filter(x => x.id !== existing.id));
+        setGenerated(prev => (prev || []).map(r =>
+          String(r.kelas) === String(row.kelas) && r.hari === row.hari && String(r.jamKe) === String(row.jamKe)
+            ? { ...r, locked: false }
+            : r
+        ));
+        toast.info('Gembok dibuka.');
+      }
+    } else {
+      await api.post('/scheduler/locked-slots', {
+        teacher_id: Number(row.guruId),
+        subject_id: Number(row.mapelId),
+        class_id: Number(row.kelas),
+        hari: row.hari,
+        jam_ke: Number(row.jamKe),
+      });
+      loadLockedSlots();
+      setGenerated(prev => (prev || []).map(r =>
+        String(r.kelas) === String(row.kelas) && r.hari === row.hari && String(r.jamKe) === String(row.jamKe)
+          ? { ...r, locked: true }
+          : r
+      ));
+      toast.success('Slot dikunci — akan dipertahankan saat Generate Ulang.');
+    }
   };
 
   const handleRegenerate = async () => {
@@ -1996,6 +2057,12 @@ export default function AutoSchedule() {
       {/* ─── STEP 5 — Manual Plot ─── */}
       {step === 5 && (
         <div className="modern-table-card">
+          <div style={{ marginBottom: 16 }}>
+            <SchedulerRoomsPanel subjects={meta?.subjects || []} />
+          </div>
+          <div style={{ marginBottom: 16 }}>
+            <SchedulerAdvisorPanel days={days} hoursByDay={hoursByDay} slotsByTingkat={slotsByTingkat} />
+          </div>
           <div className="modern-table-title">Step 5 — Manual Plot (Slot Terkunci)</div>
           <p style={{ fontSize: 13, color: '#64748b', marginBottom: 16 }}>
             Pilih kelas, lalu klik langsung sel pada matriks untuk mengunci guru + mapel di slot tersebut.
@@ -2225,11 +2292,44 @@ export default function AutoSchedule() {
       {/* ─── STEP 6 — Generate ─── */}
       {step === 6 && (
         <div className="modern-table-card">
-          <div className="modern-table-title">Step 6 — Generate & Preview Jadwal</div>
+          <div className="modern-table-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+            <span>Step 6 — Generate &amp; Preview Jadwal (Mode aSc TimeTables)</span>
+            {generated && (
+              <div style={{ display: 'flex', gap: 6, fontSize: 12 }}>
+                <button
+                  type="button"
+                  onClick={() => setAscBoardMode(true)}
+                  style={{ padding: '4px 10px', borderRadius: 7, border: '1px solid #0f172a', background: ascBoardMode ? '#0f172a' : '#fff', color: ascBoardMode ? '#fff' : '#334155', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  Board Drag &amp; Drop
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAscBoardMode(false)}
+                  style={{ padding: '4px 10px', borderRadius: 7, border: '1px solid #cbd5e1', background: !ascBoardMode ? '#0f172a' : '#fff', color: !ascBoardMode ? '#fff' : '#334155', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  Tabel Klasik
+                </button>
+              </div>
+            )}
+          </div>
+
+          <SchedulerAdvisorPanel days={days} hoursByDay={hoursByDay} slotsByTingkat={slotsByTingkat} />
 
           {!generated && !generating && (
-            <div style={{ textAlign: 'center', padding: '40px 0' }}>
-              <p style={{ color: '#64748b', marginBottom: 20 }}>Klik Generate untuk membuat jadwal otomatis berdasarkan konfigurasi yang telah diatur.</p>
+            <div style={{ textAlign: 'center', padding: '32px 0' }}>
+              <p style={{ color: '#64748b', marginBottom: 14 }}>
+                Sistem menjalankan multi-percobaan (<em>best score</em>) untuk meminimalkan jam kosong guru &amp; menjaga blok 2 JP.
+              </p>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginBottom: 18, fontSize: 13 }}>
+                <span>Jumlah percobaan optimasi:</span>
+                <select value={attemptsCount} onChange={e => setAttemptsCount(Number(e.target.value) || 4)}>
+                  <option value={1}>1x (Cepat)</option>
+                  <option value={4}>4x (Seimbang)</option>
+                  <option value={8}>8x (Optimal)</option>
+                  <option value={12}>12x (Maksimal)</option>
+                </select>
+              </div>
               <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
                 <button className="btn" onClick={handleRegenerate}>Generate Jadwal</button>
                 <button className="btn outline" onClick={() => setStep(4)}>← Kembali</button>
@@ -2240,11 +2340,51 @@ export default function AutoSchedule() {
           {generating && (
             <div style={{ textAlign: 'center', padding: '48px 0', color: '#64748b' }}>
               <div style={{ fontSize: 36, marginBottom: 14 }}>⏳</div>
-              Sedang generate jadwal... (estimasi 10-45 detik — mencari susunan 100% terisi paling rapi)
+              Sedang generate jadwal ({attemptsCount}x optimasi skor)... mencari susunan terbaik
             </div>
           )}
 
-          {generated && (<>
+          {generated && ascBoardMode && (
+            <>
+              <SchedulerBoard
+                schedule={generated}
+                setSchedule={setGenerated}
+                failed={failed}
+                setFailed={setFailed}
+                meta={meta}
+                days={days}
+                maxHours={globalMaxHours || 8}
+                qualityScore={qualityScore}
+                metrics={scheduleMetrics}
+                lockedSlots={lockedSlots}
+                onToggleLock={handleToggleLockCard}
+                onRegenerate={handleRegenerate}
+                regenerating={generating}
+                onImportXmlRows={(rows) => {
+                  setGenerated(rows);
+                  setFailed([]);
+                }}
+              />
+              <SchedulerDraftsPanel
+                currentRows={generated}
+                currentFailed={failed}
+                currentMetrics={scheduleMetrics}
+                qualityScore={qualityScore}
+                onLoadDraft={(draft) => {
+                  setGenerated(draft.rows || []);
+                  setFailed(draft.failed || []);
+                  setQualityScore(draft.quality_score ?? null);
+                  setScheduleMetrics(draft.metrics ?? null);
+                }}
+              />
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 18 }}>
+                <button className="btn outline" onClick={() => setStep(5)}>← Kembali ke Step 5</button>
+                <button className="btn" onClick={() => setStep(7)}>Lanjut ke Finalize (Step 7) →</button>
+              </div>
+            </>
+          )}
+
+          {generated && !ascBoardMode && (<>
             <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 20 }}>
               {[
                 { label: 'Total Slot', val: generated.length, ok: true },

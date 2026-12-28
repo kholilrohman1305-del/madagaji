@@ -100,16 +100,27 @@ async function upsertClassSubjectsMatrix(mappings) {
 async function getTeacherLimits() {
   const cached = cacheGet('teacherLimits');
   if (cached) return cached;
-  const [rows] = await pool.query(
-    'SELECT teacher_id, max_hours_per_week, max_hours_per_day, min_hours_linier, available_days, class_gender_pref, max_slot, available_slots, available_slots_by_day FROM teacher_limits'
-  );
+  let rows;
+  try {
+    [rows] = await pool.query(
+      'SELECT teacher_id, max_hours_per_week, max_hours_per_day, min_hours_linier, available_days, class_gender_pref, max_slot, available_slots, available_slots_by_day, max_gaps_per_day, max_consecutive_lessons, avoid_first_slot, avoid_last_slot FROM teacher_limits'
+    );
+  } catch {
+    [rows] = await pool.query(
+      'SELECT teacher_id, max_hours_per_week, max_hours_per_day, min_hours_linier, available_days, class_gender_pref, max_slot, available_slots, available_slots_by_day FROM teacher_limits'
+    );
+  }
   const parseJson = (v) => v ? (typeof v === 'string' ? JSON.parse(v) : v) : null;
   const parsed = rows.map(r => ({
     ...r,
     available_days: parseJson(r.available_days),
     available_slots: parseJson(r.available_slots),
     available_slots_by_day: parseJson(r.available_slots_by_day),
-    class_gender_pref: r.class_gender_pref || 'both'
+    class_gender_pref: r.class_gender_pref || 'both',
+    max_gaps_per_day: r.max_gaps_per_day ?? null,
+    max_consecutive_lessons: r.max_consecutive_lessons ?? null,
+    avoid_first_slot: Number(r.avoid_first_slot || 0) === 1,
+    avoid_last_slot: Number(r.avoid_last_slot || 0) === 1,
   }));
   cacheSet('teacherLimits', parsed);
   return parsed;
@@ -151,8 +162,8 @@ async function upsertTeacherLimitsBulk(limits) {
   }
   const queries = limits.map(l =>
     pool.query(
-      `INSERT INTO teacher_limits (teacher_id, max_hours_per_week, max_hours_per_day, min_hours_linier, available_days, available_slots, available_slots_by_day, max_slot)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+      `INSERT INTO teacher_limits (teacher_id, max_hours_per_week, max_hours_per_day, min_hours_linier, available_days, available_slots, available_slots_by_day, max_slot, max_gaps_per_day, max_consecutive_lessons, avoid_first_slot, avoid_last_slot)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
          max_hours_per_week=VALUES(max_hours_per_week),
          max_hours_per_day=VALUES(max_hours_per_day),
@@ -160,12 +171,20 @@ async function upsertTeacherLimitsBulk(limits) {
          available_days=VALUES(available_days),
          available_slots=VALUES(available_slots),
          available_slots_by_day=VALUES(available_slots_by_day),
-         max_slot=NULL`,
+         max_slot=NULL,
+         max_gaps_per_day=VALUES(max_gaps_per_day),
+         max_consecutive_lessons=VALUES(max_consecutive_lessons),
+         avoid_first_slot=VALUES(avoid_first_slot),
+         avoid_last_slot=VALUES(avoid_last_slot)`,
       [l.teacherId || l.teacher_id,
        l.maxWeek ?? null, l.maxDay ?? null, l.minLinier ?? null,
        l.availableDays != null ? JSON.stringify(l.availableDays) : null,
        l.availableSlots != null ? JSON.stringify(l.availableSlots) : null,
-       l.availableSlotsByDay != null ? JSON.stringify(l.availableSlotsByDay) : null]
+       l.availableSlotsByDay != null ? JSON.stringify(l.availableSlotsByDay) : null,
+       l.maxGapsPerDay === '' || l.maxGapsPerDay == null ? null : Number(l.maxGapsPerDay),
+       l.maxConsecutive === '' || l.maxConsecutive == null ? null : Number(l.maxConsecutive),
+       l.avoidFirstSlot ? 1 : 0,
+       l.avoidLastSlot ? 1 : 0]
     )
   );
   await Promise.all(queries);
@@ -179,13 +198,20 @@ async function getSubjectLimits() {
   const cached = cacheGet('subjectLimits');
   if (cached) return cached;
   try {
-    const [rows] = await pool.query('SELECT subject_id, available_slots, available_days, available_slots_by_day FROM subject_limits');
+    let rows;
+    try {
+      [rows] = await pool.query('SELECT subject_id, available_slots, available_days, available_slots_by_day, card_pattern, min_days_apart FROM subject_limits');
+    } catch {
+      [rows] = await pool.query('SELECT subject_id, available_slots, available_days, available_slots_by_day FROM subject_limits');
+    }
     const parseJson = (v) => v ? (typeof v === 'string' ? JSON.parse(v) : v) : null;
     const parsed = rows.map(r => ({
       subject_id: r.subject_id,
       available_slots: parseJson(r.available_slots),
       available_days: parseJson(r.available_days),
-      available_slots_by_day: parseJson(r.available_slots_by_day)
+      available_slots_by_day: parseJson(r.available_slots_by_day),
+      card_pattern: r.card_pattern || '',
+      min_days_apart: r.min_days_apart ?? null,
     }));
     cacheSet('subjectLimits', parsed);
     return parsed;
@@ -200,15 +226,19 @@ async function upsertSubjectLimitsBulk(limits) {
   }
   const queries = limits.map(l =>
     pool.query(
-      `INSERT INTO subject_limits (subject_id, available_slots, available_days, available_slots_by_day) VALUES (?, ?, ?, ?)
+      `INSERT INTO subject_limits (subject_id, available_slots, available_days, available_slots_by_day, card_pattern, min_days_apart) VALUES (?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
          available_slots=VALUES(available_slots),
          available_days=VALUES(available_days),
-         available_slots_by_day=VALUES(available_slots_by_day)`,
+         available_slots_by_day=VALUES(available_slots_by_day),
+         card_pattern=VALUES(card_pattern),
+         min_days_apart=VALUES(min_days_apart)`,
       [l.subjectId || l.subject_id,
        l.availableSlots != null ? JSON.stringify(l.availableSlots) : null,
        l.availableDays != null ? JSON.stringify(l.availableDays) : null,
-       l.availableSlotsByDay != null ? JSON.stringify(l.availableSlotsByDay) : null]
+       l.availableSlotsByDay != null ? JSON.stringify(l.availableSlotsByDay) : null,
+       l.cardPattern ? String(l.cardPattern).trim() : null,
+       l.minDaysApart === '' || l.minDaysApart == null ? null : Number(l.minDaysApart)]
     )
   );
   await Promise.all(queries);

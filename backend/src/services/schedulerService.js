@@ -1125,8 +1125,45 @@ async function generateSchedule({ days, hoursByDay, slotsByTingkat, hoursByDayBy
     initTeacherBusy.add(`${r.teacher_id}-${r.hari}-${r.jam_ke}`);
   }
 
-  // Build paired lessons: subjects with 2+ hours → pairs of 2 consecutive slots
-  // Subtract hours already covered by locked slots
+  // Build pattern map from subjectLimitsRaw (e.g. "2+2", "2+1", "1+1+1")
+  const subjectPatternMap = new Map(
+    (subjectLimitsRaw || [])
+      .filter(sl => sl.card_pattern && String(sl.card_pattern).trim())
+      .map(sl => [String(sl.subject_id), String(sl.card_pattern).trim()])
+  );
+
+  const expandLessonChunks = (needed, patternStr) => {
+    if (needed <= 0) return [];
+    if (!patternStr) {
+      const chunks = [];
+      const pairs = Math.floor(needed / 2);
+      const singles = needed % 2;
+      for (let i = 0; i < pairs; i++) chunks.push(2);
+      for (let i = 0; i < singles; i++) chunks.push(1);
+      return chunks;
+    }
+    const parsed = patternStr
+      .split(/[+,\s]+/)
+      .map(x => Math.max(1, Math.min(2, Number(x) || 0)))
+      .filter(x => x > 0);
+    if (!parsed.length) return expandLessonChunks(needed, '');
+    const chunks = [];
+    let rem = needed;
+    for (const part of parsed) {
+      if (rem <= 0) break;
+      const take = Math.min(part, rem);
+      chunks.push(take);
+      rem -= take;
+    }
+    while (rem > 0) {
+      const take = rem >= 2 ? 2 : 1;
+      chunks.push(take);
+      rem -= take;
+    }
+    return chunks;
+  };
+
+  // Build paired/pattern lessons: subtract hours already covered by locked slots
   const allLessons = [];
   for (const cs of classSubjectsRaw) {
     const className = classNameMap.get(cs.class_id) || '';
@@ -1134,13 +1171,10 @@ async function generateSchedule({ days, hoursByDay, slotsByTingkat, hoursByDayBy
     const classKelasType = classKelasTypeMap.get(cs.class_id) || 'PA_PI';
     const locked = lockedCounts.get(`${cs.class_id}_${cs.subject_id}`) || 0;
     const needed = Math.max(0, (cs.hours_per_week || 2) - locked);
-    const pairs = Math.floor(needed / 2);
-    const singles = needed % 2;
-    for (let i = 0; i < pairs; i++) {
-      allLessons.push({ classId: cs.class_id, classTingkat, classKelasType, subjectId: cs.subject_id, slotCount: 2 });
-    }
-    for (let i = 0; i < singles; i++) {
-      allLessons.push({ classId: cs.class_id, classTingkat, classKelasType, subjectId: cs.subject_id, slotCount: 1 });
+    const pattern = subjectPatternMap.get(String(cs.subject_id)) || '';
+    const chunks = expandLessonChunks(needed, pattern);
+    for (const slotCount of chunks) {
+      allLessons.push({ classId: cs.class_id, classTingkat, classKelasType, subjectId: cs.subject_id, slotCount });
     }
   }
 

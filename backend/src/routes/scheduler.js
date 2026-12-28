@@ -1,6 +1,7 @@
 const express = require('express');
 const config = require('../services/scheduler/configService');
 const scheduler = require('../services/schedulerService');
+const advanced = require('../services/scheduler/advancedService');
 const pool = require('../db');
 const multer = require('multer');
 const { generateTemplate, parseImportExcel } = require('../services/scheduler/excelImportService');
@@ -116,6 +117,9 @@ const router = express.Router();
   } catch (e) {
     console.warn('[ahad→minggu migration]', e.message);
   }
+
+  // Advanced aSc-parity tables & columns (rooms, subject_rooms, schedule_drafts, constraints)
+  await advanced.ensureAdvancedTables();
 })();
 
 // Get all metadata (teachers now include gender; teacherSubjects include tingkat+is_linear; teacherLimits include available_days)
@@ -192,20 +196,124 @@ router.put('/teacher-limits-bulk', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-// Generate schedule — returns generated rows + failed list + warnings
+// Generate schedule — multi-attempt scoring + failed list + warnings + metrics
 router.post('/generate', async (req, res, next) => {
   try {
-    const { days, hoursByDay, slotsByTingkat, hoursByDayByTingkat } = req.body;
-    const result = await scheduler.generateSchedule({ days, hoursByDay, slotsByTingkat, hoursByDayByTingkat });
+    const { days, hoursByDay, slotsByTingkat, hoursByDayByTingkat, attempts } = req.body;
+    const numAttempts = Math.min(12, Math.max(1, Number(attempts) || 4));
+    const [teacherLimits, subjectLimits, classes] = await Promise.all([
+      config.getTeacherLimits(),
+      config.getSubjectLimits(),
+      config.getClasses(),
+    ]);
+    const teacherLimitsMap = new Map(teacherLimits.map(l => [Number(l.teacher_id), {
+      maxGapsPerDay: l.max_gaps_per_day,
+      maxConsecutive: l.max_consecutive_lessons,
+      avoidFirstSlot: l.avoid_first_slot,
+      avoidLastSlot: l.avoid_last_slot,
+    }]));
+    const subjectLimitsMap = new Map(subjectLimits.map(l => [String(l.subject_id), {
+      cardPattern: l.card_pattern,
+      minDaysApart: l.min_days_apart,
+    }]));
+
+    let bestResult = null;
+    let bestMetrics = null;
+    for (let i = 0; i < numAttempts; i++) {
+      const candidate = await scheduler.generateSchedule({ days, hoursByDay, slotsByTingkat, hoursByDayByTingkat });
+      const metrics = advanced.scoreSchedule(candidate.schedule, {
+        teacherLimitsMap,
+        subjectLimitsMap,
+        classes,
+        days: days || [],
+        slotsByTingkat,
+        unassignedCount: candidate.totalUnassigned || 0,
+      });
+      if (!bestMetrics || metrics.penalty < bestMetrics.penalty) {
+        bestResult = candidate;
+        bestMetrics = metrics;
+      }
+      if (candidate.totalUnassigned === 0 && metrics.totalGaps === 0 && metrics.gapViolations === 0) break;
+    }
+
     res.json({
-      generated: result.schedule,
-      failed: result.failed,
-      failedByClass: result.failedByClass,
-      linearWarnings: result.linearWarnings,
-      capacityWarnings: result.capacityWarnings,
-      totalUnassigned: result.totalUnassigned
+      generated: bestResult.schedule,
+      failed: bestResult.failed,
+      failedByClass: bestResult.failedByClass,
+      linearWarnings: bestResult.linearWarnings,
+      capacityWarnings: bestResult.capacityWarnings,
+      totalUnassigned: bestResult.totalUnassigned,
+      qualityScore: bestMetrics?.score ?? 100,
+      metrics: bestMetrics,
+      attemptsUsed: numAttempts,
     });
   } catch (e) { next(e); }
+});
+
+// Pre-check / Advisor (like aSc "Test")
+router.post('/diagnose', async (req, res, next) => {
+  try {
+    res.json(await advanced.diagnoseSchedule(req.body || {}));
+  } catch (e) { next(e); }
+});
+
+// ── Rooms / Fasilitas Khusus CRUD ────────────────────────────────────────
+router.get('/rooms', async (req, res, next) => {
+  try { res.json(await advanced.listRooms()); } catch (e) { next(e); }
+});
+router.post('/rooms', async (req, res, next) => {
+  try { res.json(await advanced.createRoom(req.body || {})); } catch (e) { res.status(400).json({ success: false, message: e.message }); }
+});
+router.put('/rooms/:id', async (req, res, next) => {
+  try { res.json(await advanced.updateRoom(req.params.id, req.body || {})); } catch (e) { res.status(400).json({ success: false, message: e.message }); }
+});
+router.delete('/rooms/:id', async (req, res, next) => {
+  try { res.json(await advanced.deleteRoom(req.params.id)); } catch (e) { next(e); }
+});
+
+// ── Drafts / Riwayat Versi Jadwal ────────────────────────────────────────
+router.get('/drafts', async (req, res, next) => {
+  try { res.json(await advanced.listDrafts()); } catch (e) { next(e); }
+});
+router.get('/drafts/:id', async (req, res, next) => {
+  try {
+    const draft = await advanced.getDraft(req.params.id);
+    if (!draft) return res.status(404).json({ success: false, message: 'Draft tidak ditemukan.' });
+    res.json(draft);
+  } catch (e) { next(e); }
+});
+router.post('/drafts', async (req, res, next) => {
+  try { res.json(await advanced.saveDraft(req.body || {})); } catch (e) { next(e); }
+});
+router.delete('/drafts/:id', async (req, res, next) => {
+  try { res.json(await advanced.deleteDraft(req.params.id)); } catch (e) { next(e); }
+});
+
+// ── aSc TimeTables XML Export / Import ───────────────────────────────────
+router.post('/export-asc-xml', async (req, res, next) => {
+  try {
+    const xml = await advanced.exportAscXml(req.body?.rows || null);
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="jadwal_madagaji_asc.xml"');
+    res.send(xml);
+  } catch (e) { next(e); }
+});
+router.get('/export-asc-xml', async (req, res, next) => {
+  try {
+    const xml = await advanced.exportAscXml(null);
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="jadwal_madagaji_asc.xml"');
+    res.send(xml);
+  } catch (e) { next(e); }
+});
+router.post('/import-asc-xml', upload.single('file'), async (req, res, next) => {
+  try {
+    const xmlText = req.file ? req.file.buffer.toString('utf8') : String(req.body?.xml || '');
+    if (!xmlText.trim()) return res.status(400).json({ success: false, message: 'File XML tidak ditemukan.' });
+    res.json(await advanced.importAscXml(xmlText));
+  } catch (e) {
+    res.status(400).json({ success: false, message: e.message || 'Gagal membaca XML aSc TimeTables.' });
+  }
 });
 
 // Apply generated schedule (INSERT only, does not delete existing)
